@@ -63,3 +63,20 @@
 .copy-button > svg > path {
   fill: #fff;
 }
+
+/* Inline code in headings */
+/* ------------------------------------------------------------------------- */
+
+h1 code,
+h2 code,
+h3 code,
+h4 code,
+li a code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: inherit;
+  background: transparent;
+  font-weight: inherit;
+  font-size: 0.95em;
+  padding: 0;
+  border: none;
+}

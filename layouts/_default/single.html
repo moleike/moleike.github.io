@@ -1,6 +1,7 @@
+
 {{ define "main" }}
 {{ if eq .Type "blog" }}{{ if not .Params.menu }}
-<h1>{{ .Title }}</h1>
+<h1>{{ .Title | markdownify }}</h1>
 <p>
   <i>
     <time datetime="{{ .Date }}">

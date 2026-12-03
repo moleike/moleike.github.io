@@ -1,5 +1,5 @@
 ---
-title: "Staged Parser Combinators in Scala: Have Your Cake and Eat It (Too)"
+title: "Staged parser combinators in Scala: have your cake and eat it (too)"
 date: 2026-04-20
 draft: false
 discussion_id: 26
