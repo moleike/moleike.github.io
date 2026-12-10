@@ -5,7 +5,7 @@ url: "/about/"
 
 <div class="about-header">
   <img
-    src="/images/me-720.webp"
+    src="/images/me-small.webp"
     alt="Alex Moreno"
     width="720"
     height="720"
