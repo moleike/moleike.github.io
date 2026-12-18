@@ -25,6 +25,22 @@
     text-decoration: none;
   }
 
+  :not(pre) > code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.88em;
+    padding: 0.15em 0.4em;
+    border-radius: 4px;
+    background-color: #f0f0f0;
+    color: #222;
+  }
+  
+  @media (prefers-color-scheme: dark) {
+    :not(pre) > code {
+      background-color: #444;
+      color: #eee;
+    }
+  }
+
   .about-header {
     display: flex;
     align-items: center;
