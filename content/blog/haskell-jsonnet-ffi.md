@@ -311,6 +311,7 @@ std = Object.fromList
     ]
 ```
 
-However, we can only go so far: this approach assumes only positional
-arguments.
+However, there is a problem: this approach assumes only positional arguments,
+and going back to `padLeft`, we need named and default arguments in order to
+mimic Jsonnet functions in Haskell.
 
