@@ -279,9 +279,9 @@ function runs in `EvalM`, we project into `a -> EvalM b`:
 ```haskell
 instance (Inj a, Proj b) => Proj (a -> EvalM b) where
     proj v = Value.forceWHNF v >>= \case
-        VFun f                -> pure $ \x -> proj =<< f (inj x)
-        VClos env params body -> pure $ \x -> proj =<< whnfClos params body env [inj x]
-        other                 -> throwTypeMismatch "function" other
+        VFun f -> pure $ \x -> proj =<< f (inj x)
+        VClos env ps body -> pure $ \x -> proj =<< whnfClos ps body env [inj x]
+        other -> throwTypeMismatch "function" other
 ```
 
 Constraints flip contravariantly--`(Inj a, Proj b)` instead of `(Proj a, Inj
