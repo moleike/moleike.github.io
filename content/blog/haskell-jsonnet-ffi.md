@@ -204,6 +204,12 @@ data Value
     = ...
     | VClos Env [(Name, Maybe Core)] Core
     | VFun (Value -> EvalM Value)
+
+mkFun :: (Value -> EvalM Value) -> Value
+mkFun = VFun
+
+instance (Proj a, Inj b) => Inj (a -> b) where
+    inj f = mkFun $ \v -> inj . f <$> proj v
 ```
 
 #### Wiring up `std`
@@ -330,7 +336,7 @@ std = Object.fromList
 
 However, there is a problem: this approach assumes only positional arguments.
 
-## Unifying closures
+## A unified closure constructor
 
 So far, `Value` has two separate constructors for functions:
 
@@ -342,8 +348,8 @@ data Value
 ```
 
 Let's look at how `VClos` works. Evaluating a Jsonnet function definition
-simply captures its lexical `Env`, parameter list `[(Name, Maybe Core)]`, and
-body `Core` in `VClos`. Nothing runs until the function is applied.
+captures its lexical `Env`, parameter list `[(Name, Maybe Core)]`, and body
+`Core` in `VClos`. Nothing runs until the function is applied.
 
 Going back to `padLeft`, call sites can mix positional arguments, named
 arguments, and omitted defaults:
@@ -376,35 +382,43 @@ that invokes a function—both `apply` in the evaluator and our `Proj` instance
 for callbacks—has to branch on `VClos` and `VFun` separately, bridging two
 different calling conventions.
 
-In the `VClos` branch, `whnfClos` aligns the call-site arguments against the
-declared parameters, binds them (or their `Maybe Core` defaults) into `env`,
-and evaluates `body`:
+#### Aligning arguments and defaults
+
+To call a closure, the interpreter reconciles the call-site `[Arg a]` against
+the declared parameters and their optional defaults using `alignArgs`:
+
+```haskell
+alignArgs :: Traversable f => f (Name, Maybe a) -> [Arg a] -> EvalM (f a)
+```
+
+Given parameters like `[("str", Nothing), ("len", Nothing), ("ch", Just def)]`,
+`alignArgs` consumes positional arguments first, looks up remaining parameters
+by name, falls back to `Just def` when an argument is omitted, and fails in
+`EvalM` on unknown, duplicate, excess, or missing required arguments.
+
+Making `alignArgs` polymorphic in `Traversable f` and `a` lets the type do real
+work—parametricity for the win! Because `f` is only `Traversable`, the output `f
+a` must preserve the exact shape of `f`. And because `a` is completely abstract,
+`alignArgs` can neither inspect nor prematurely force any argument—nor can it
+fabricate an `a` out of thin air when a required parameter (`Nothing`) is
+omitted. Every slot in `f a` is guaranteed to come from a supplied argument or a
+declared default.
+
+In `whnfClos`, defaults are unevaluated `Core` expressions while call-site
+arguments are already `Value`s, so we wrap each default in a lazy thunk before
+handing both to `alignArgs`:
 
 ```haskell
 whnfClos :: Env -> [(Name, Maybe Core)] -> Core -> [Arg Value] -> EvalM Value
 whnfClos env params body args = do
-    aligned <- alignArgs (map fst params) args
-    env' <- bindParams params aligned env
+    vals <- alignArgs [(k, mkThunk env <$> def) | (k, def) <- params] args
+    let env' = extend (zip (map fst params) vals) env
     withEnv env' (whnf body)
 ```
 
-The matching itself lives in `alignArgs`:
+#### Merging `VClos` into `VFun`
 
-```haskell
-alignArgs :: Traversable t => t Name -> [Arg a] -> EvalM (t (Maybe a))
-```
-
-Given parameter names like `["str", "len", "ch"]`, `alignArgs` consumes
-positional arguments first and looks up remaining parameters by name, producing
-`Just v` when supplied and `Nothing` when omitted (or failing in `EvalM` on
-unknown, duplicate, or excess arguments). Making `alignArgs` polymorphic in
-`Traversable t` and `a` lets the type do real work: 
-Because `t` is only `Traversable`, `alignArgs` must preserve its exact shape
-(one `Maybe a` slot per declared parameter, never the length of `[Arg a]`), and
-because `a` is abstract, it cannot inspect or prematurely force any argument
-`Value`s. Parametricity for the win!
-
-Now look at `whnfClos` partially applied to a closure's fields:
+Now notice the type of `whnfClos` partially applied to a closure's fields:
 `whnfClos env params body` already has type `[Arg Value] -> EvalM Value`. If we
 widen `VFun` to accept `[Arg Value]` directly, `VClos` disappears altogether:
 
@@ -419,9 +433,8 @@ Evaluating a Jsonnet function literal now constructs
 runtime—whether defined in Jsonnet or Haskell—shares a single representation,
 and `apply` collapses to `VFun f -> f args`.
 
-To keep our curried Haskell functions compiling with the new `VFun`, we use a
-simple factory `mkFun` to peel `Pos` arguments one at a time across nested
-`VFun`s:
+To keep our curried Haskell functions compiling with the new `VFun`, we can
+adapt `mkFun` to consume `Pos` arguments one at a time across nested `VFun`s:
 
 ```haskell
 mkFun :: (Value -> EvalM Value) -> Value
@@ -430,11 +443,8 @@ mkFun g = VFun $ \case
     Pos x : rest -> g x >>= forceWHNF >>= \case
         VFun k -> k rest
         v      -> throwTypeMismatch "function" v
-    Named k _ : _ -> throwE (BadParam k)
-    [] -> throwE TooFewArgs
-
-instance (Proj a, Inj b) => Inj (a -> b) where
-    inj f = mkFun $ \v -> inj . f <$> proj v
+    Named k _ : _ -> throwM (BadParam k)
+    [] -> throwM TooFewArgs
 ```
 
 Put `whnfClos` and `mkFun` side by side, though, and the gap jumps right out:
@@ -444,4 +454,209 @@ Put `whnfClos` and `mkFun` side by side, though, and the gap jumps right out:
 defaulting `ch` to `' '`.
 
 To put native functions on equal footing with Jsonnet closures, `mkFun` needs
-parameter names and typed default values up front so it can run `alignArgs` too.
+somehow parameter names and _typed_ default values up front so it can run
+`alignArgs` too.
+
+## Typed signatures with a GADT
+
+Earlier, our `Inj (a -> b)` instance could bridge curried Haskell functions like
+`padLeft` guided purely by their types:
+
+```haskell
+padLeft :: Text -> Int -> Char -> Text
+```
+
+Once we add named arguments and defaults, types alone are no longer enough:
+parameter names (`"str"`, `"len"`, `"ch"`) and default values (`' '`) live at
+the value level—two functions of type `Int -> Int -> Int` can have completely
+different names and defaults. `mkFun` needs an explicit signature value
+alongside the Haskell function.
+
+Why can't that signature be a plain list like `whnfClos`'s
+`[(Name, Maybe Core)]`?
+
+1. **Heterogeneous parameter types:** A list `[(Name, Maybe a)]` forces a single
+   type `a`, whereas `padLeft` takes a `Text`, an `Int`, and a `Char`. Even if
+   we hid `a` behind an existential wrapper
+   (`forall a. Proj a => Param Name (Maybe a)`), erasing `a` would sever the
+   connection to `padLeft`'s type—GHC could no longer check that the signature
+   has three parameters, or that the default for `"len"` is an `Int` rather than
+   `' '`.
+2. **Defaults aren't `Core` expressions:** In `whnfClos`, we wrapped untyped
+   `Core` defaults into `Value` thunks up front. In Haskell, `' '` is already a
+   `Char`—when omitted, we want to pass `' '` straight to `padLeft`, not convert
+   it to a `Value` only to project it back.
+
+To solve the second point, `alignArgs` shouldn't resolve defaults at all:
+
+```haskell
+alignArgs :: Traversable f => f Name -> [Arg a] -> EvalM (f (Maybe a))
+```
+
+Let downstream consumers decide what to do, when a parameter wasn't supplied.
+
+To solve the first point, we need a data structure that mirrors a function type
+`a -> b` step by step, growing the chain of arrows in its own type as we add
+parameters. Varying a type parameter per constructor is precisely what a GADT
+does.
+
+#### Heterogeneous parameter lists
+
+The most direct GADT mirrors a regular list, indexing each constructor by the
+part of the function type it describes:
+
+```haskell
+infixr 2 :::
+
+data Sig f where
+    Ret   :: Inj r => Sig r
+    (:::) :: Proj a => (Name, Maybe a) -> Sig b -> Sig (a -> b)
+```
+
+`Ret` anchors the base case at a return type `r` (capturing `Inj r`), while each
+`(:::)` right-associates just like `(->)`, pairing `(Name, Maybe a)` and a
+`Proj a` dictionary with a new argument `a` and prepending `a ->` to the type
+index:
+
+```haskell
+-- 0 arguments, returning Bool:
+Ret
+    :: Sig Bool
+
+-- 1 required Int argument:
+("n", Nothing) ::: Ret
+    :: Sig (Int -> Bool)
+
+-- Required Text, optional Int (default 0):
+("s", Nothing) ::: ("n", Just 0) ::: Ret
+    :: Sig (Text -> Int -> Bool)
+```
+
+Notice how the type index keeps everything in lockstep: in the third example,
+`Sig (Text -> Int -> Bool)` tells GHC to pick `Proj Text` for `"s"`'s `Nothing`
+and checks that `"n"`'s default `0` is an `Int`. Passing `Just ' '` for `"n"`—or
+pairing a two-parameter `Sig` with a three-argument function—is a compile-time
+type error.
+
+To evaluate a call, we want to pass a signature straight to `alignArgs`,
+replacing each parameter's `Name` with `Maybe Value`. As written, `Sig f`
+hardcodes `Name`, so it cannot be an instance of `Traversable`. Generalizing
+`Name` to a type parameter `p` in the **last** position fixes that:
+
+```haskell
+data Sig f p where
+    Ret   :: Inj r => Sig r p
+    (:::) :: Proj a => (p, Maybe a) -> Sig b p -> Sig (a -> b) p
+
+deriving instance Functor     (Sig f)
+deriving instance Foldable    (Sig f)
+deriving instance Traversable (Sig f)
+```
+
+Because `p` sits last and is unconstrained by the GADT index `f`, GHC's
+`DeriveTraversable` (with `StandaloneDeriving`) derives `Traversable (Sig f)`
+out of the box. Now `alignArgs` accepts `Sig f Name` directly and returns
+`EvalM (Sig f (Maybe Value))`, preserving the signature's exact structure:
+
+```haskell
+mkFun :: Sig f Name -> f -> Value
+mkFun sig f = VFun (alignArgs sig >=> go f)
+  where
+    go :: g -> Sig g (Maybe Value) -> EvalM Value
+    go r Ret                          = forceWHNF (inj r)
+    go g ((Just x, _)       ::: rest) = proj x >>= \ !v -> go (g v) rest
+    go g ((Nothing, Just d) ::: rest) = go (g d) rest
+    go _ ((Nothing, Nothing) ::: _)   = throwM TooFewArgs
+```
+
+Registering `padLeft` now typechecks the entire signature against `Text -> Int
+-> Char -> Text` and supports positional, named, and defaults:
+
+```haskell
+mkFun 
+    (("str", Nothing) ::: ("len", Nothing) ::: ("ch", Just ' ') ::: Ret) 
+    padLeft
+```
+
+Notice that `padLeft` itself never touches `Maybe Char`: `mkFun` resolves
+omitted parameters from `Sig` and feeds defaults seamlessly to `f`, so the
+underlying Haskell function stays a plain `Text -> Int -> Char -> Text`.
+
+#### Difference-list signatures
+
+`Sig f p` gives us full type safety and in-place traversal, yet writing
+signatures like the one above across dozens of `std` functions feels a bit
+clunky.
+
+To drop `Ret`, we can use the **difference-list** trick,
+indexing `Sig` by _both_ the input function type `f` and the remaining type `r`
+after consuming its parameters:
+
+```haskell
+infixr 2 :>
+
+data Sig f r p where
+    Param :: Proj a => p -> Maybe a -> Sig (a -> b) b p
+    (:>)  :: Sig a b p -> Sig b c p -> Sig a c p
+
+deriving instance Functor     (Sig f r)
+deriving instance Foldable    (Sig f r)
+deriving instance Traversable (Sig f r)
+```
+
+`Param` takes one argument `a` off `a -> b` and leaves `b`—for example,
+`Param "n" (Just 0) :: Sig (Int -> r) r Name`—while `(:>)` chains two
+signatures end-to-end (`Sig a b p` followed by `Sig b c p` yields `Sig a c p`),
+with no terminator at the end.
+
+Because `p` is still the last type parameter, `Traversable (Sig f r)` derives
+just as before. Once `alignArgs` populates each `Param` with `Maybe Value`,
+evaluating a signature maps `(:>)` straight to Kleisli composition `(>=>)`, and
+`Inj r` moves onto `mkFun`:
+
+```haskell
+mkFun :: Inj r => Sig f r Name -> f -> Value
+mkFun sig f = VFun $ \args -> do
+    aligned <- alignArgs sig args
+    res     <- go aligned f
+    forceWHNF (inj res)
+  where
+    go :: Sig g s (Maybe Value) -> g -> EvalM s
+    go (s1 :> s2)        = go s1 >=> go s2
+    go (Param mVal mDef) = \g -> case (mVal, mDef) of
+        (Just val, _)      -> proj val >>= \ !v -> pure (g v)
+        (Nothing, Just d)  -> pure (g d)
+        _                  -> throwM TooFewArgs
+```
+
+Finally, three small helpers—`(?=)` for optional defaults, an `IsString`
+instance for required parameters, and `(#)` to put the function first—eliminate
+the remaining syntactic noise:
+
+```haskell
+infix  3 ?=
+infix  1 #
+
+(?=) :: Proj a => Name -> a -> Sig (a -> b) b Name
+n ?= def = Param n (Just def)
+
+instance (f ~ (a -> r), p ~ Name, Proj a) => IsString (Sig f r p) where
+    fromString n = Param (T.pack n) Nothing
+
+(#) :: Inj r => f -> Sig f r Name -> Value
+(#) = flip mkFun
+```
+
+The `~` equalities on the `IsString` instance are just there to make GHC accept
+it. With `(#)` binding looser than `(:>)` and `(?=)`, the parentheses disappear
+too.
+
+Now `padLeft` reads almost like its Jsonnet counterpart, just attaching
+parameter metadata to the function:
+
+```haskell
+-- Jsonnet: padLeft(str, len, ch=' ')
+padLeft # "str" :> "len" :> "ch" ?= ' '
+```
+
+Only much faster.
