@@ -56,8 +56,10 @@ local padLeft(str, len, ch=' ') =
 ```
 
 Here `aux` iterates one character at a time, allocating a new string on every
-`ch + acc`. Moving helpers like this—or hot functions in Jsonnet's self-hosted
-`std.jsonnet`—to Haskell avoids that interpreter overhead:
+`ch + acc`. Jsonnet is meant for describing configuration, not low-level string
+manipulation—helpers like this (and hot functions in Jsonnet's self-hosted
+`std.jsonnet`) are better written natively in Haskell, where we avoid
+interpreter overhead:
 
 ```haskell
 import Data.Text qualified as T
@@ -190,13 +192,12 @@ handles any arity--except a pure VFun immediately gets in the way:
 
 ```haskell
 instance (Proj a, Inj b) => Inj (a -> b) where
-    inj f = VFun $ \v ->
-        inj . f <$> proj v
-        -- Couldn't match expected type 'Value' with actual type 'EvalM Value'
+    inj f = VFun $ \v -> inj . f <$> proj v
+    -- Couldn't match expected type 'Value' with actual type 'EvalM Value'
 ```
 
 Because `proj` runs in `EvalM`--and native primitives themselves can throw
-runtime errors--applying a native function cannot be pure. VFun has to return
+runtime errors--applying a native function cannot be pure. `VFun` has to return
 `EvalM Value`:
 
 ```haskell
@@ -204,12 +205,6 @@ data Value
     = ...
     | VClos Env [(Name, Maybe Core)] Core
     | VFun (Value -> EvalM Value)
-
-mkFun :: (Value -> EvalM Value) -> Value
-mkFun = VFun
-
-instance (Proj a, Inj b) => Inj (a -> b) where
-    inj f = mkFun $ \v -> inj . f <$> proj v
 ```
 
 #### Wiring up `std`
@@ -434,22 +429,25 @@ runtime—whether defined in Jsonnet or Haskell—shares a single representation
 and `apply` collapses to `VFun f -> f args`.
 
 To keep our curried Haskell functions compiling with the new `VFun`, we can
-adapt `mkFun` to consume `Pos` arguments one at a time across nested `VFun`s:
+adapt the `Inj (a -> b)` instance to consume `Pos` arguments one at a time
+across nested `VFun`s:
 
 ```haskell
-mkFun :: (Value -> EvalM Value) -> Value
-mkFun g = VFun $ \case
-    [Pos x] -> g x >>= forceWHNF
-    Pos x : rest -> g x >>= forceWHNF >>= \case
-        VFun k -> k rest
-        v      -> throwTypeMismatch "function" v
-    Named k _ : _ -> throwM (BadParam k)
-    [] -> throwM TooFewArgs
+instance (Proj a, Inj b) => Inj (a -> b) where
+    inj f = VFun $ \case
+        [Pos x]       -> app x
+        Pos x : rest  -> app x >>= \case
+            VFun k -> k rest
+            v      -> throwTypeMismatch "function" v
+        Named k _ : _ -> throwM (BadParam k)
+        []            -> throwM TooFewArgs
+      where
+        app x = proj x >>= forceWHNF . inj . f
 ```
 
-Put `whnfClos` and `mkFun` side by side, though, and the gap jumps right out:
+Put `whnfClos` and `inj f` side by side, though, and the gap jumps right out:
 `whnfClos` runs `alignArgs` to resolve named arguments and defaults, while
-`mkFun` has no parameter metadata at all—`padLeft('42', 5, ch='0')` fails on
+`inj f` has no parameter metadata at all—`padLeft('42', 5, ch='0')` fails on
 `Named`, and `padLeft('42', 5)` returns a partially applied `VFun` instead of
 defaulting `ch` to `' '`.
 
@@ -469,41 +467,13 @@ padLeft :: Text -> Int -> Char -> Text
 Once we add named arguments and defaults, types alone are no longer enough:
 parameter names (`"str"`, `"len"`, `"ch"`) and default values (`' '`) live at
 the value level—two functions of type `Int -> Int -> Int` can have completely
-different names and defaults. `mkFun` needs an explicit signature value
-alongside the Haskell function.
+different names and defaults.
 
-Why can't that signature be a plain list like `whnfClos`'s
-`[(Name, Maybe Core)]`?
-
-1. **Heterogeneous parameter types:** A list `[(Name, Maybe a)]` forces a single
-   type `a`, whereas `padLeft` takes a `Text`, an `Int`, and a `Char`. Even if
-   we hid `a` behind an existential wrapper
-   (`forall a. Proj a => Param Name (Maybe a)`), erasing `a` would sever the
-   connection to `padLeft`'s type—GHC could no longer check that the signature
-   has three parameters, or that the default for `"len"` is an `Int` rather than
-   `' '`.
-2. **Defaults aren't `Core` expressions:** In `whnfClos`, we wrapped untyped
-   `Core` defaults into `Value` thunks up front. In Haskell, `' '` is already a
-   `Char`—when omitted, we want to pass `' '` straight to `padLeft`, not convert
-   it to a `Value` only to project it back.
-
-To solve the second point, `alignArgs` shouldn't resolve defaults at all:
-
-```haskell
-alignArgs :: Traversable f => f Name -> [Arg a] -> EvalM (f (Maybe a))
-```
-
-Let downstream consumers decide what to do, when a parameter wasn't supplied.
-
-To solve the first point, we need a data structure that mirrors a function type
-`a -> b` step by step, growing the chain of arrows in its own type as we add
-parameters. Varying a type parameter per constructor is precisely what a GADT
-does.
-
-#### Heterogeneous parameter lists
-
-The most direct GADT mirrors a regular list, indexing each constructor by the
-part of the function type it describes:
+Why can't that signature be a plain list like `whnfClos`? A plain list `[(Name,
+Maybe a)]` cannot represent that signature because parameter types are
+heterogeneous (`Text`, `Int`, `Char`), and hiding `a` behind an existential
+wrapper would sever the link to the Haskell function's type. Instead, we can
+capture a function's parameters in a GADT indexed by the function type itself:
 
 ```haskell
 infixr 2 :::
@@ -513,35 +483,57 @@ data Sig f where
     (:::) :: Proj a => (Name, Maybe a) -> Sig b -> Sig (a -> b)
 ```
 
-`Ret` anchors the base case at a return type `r` (capturing `Inj r`), while each
-`(:::)` right-associates just like `(->)`, pairing `(Name, Maybe a)` and a
-`Proj a` dictionary with a new argument `a` and prepending `a ->` to the type
-index:
+`Ret` captures `Inj r` at the return type, while `(:::)` right-associates like
+`(->)`, pairing a parameter's name and optional default with `Proj a` and
+prepending `a ->` to the index:
 
 ```haskell
--- 0 arguments, returning Bool:
-Ret
-    :: Sig Bool
-
--- 1 required Int argument:
-("n", Nothing) ::: Ret
-    :: Sig (Int -> Bool)
-
--- Required Text, optional Int (default 0):
-("s", Nothing) ::: ("n", Just 0) ::: Ret
-    :: Sig (Text -> Int -> Bool)
+Ret                                      :: Sig Bool
+("n", Nothing) ::: Ret                   :: Sig (Int -> Bool)
+("s", Nothing) ::: ("n", Just 0) ::: Ret :: Sig (Text -> Int -> Bool)
 ```
 
-Notice how the type index keeps everything in lockstep: in the third example,
-`Sig (Text -> Int -> Bool)` tells GHC to pick `Proj Text` for `"s"`'s `Nothing`
-and checks that `"n"`'s default `0` is an `Int`. Passing `Just ' '` for `"n"`—or
-pairing a two-parameter `Sig` with a three-argument function—is a compile-time
-type error.
+On their own, these signatures are polymorphic---`Nothing`, numeric literals
+like `0`, and `Ret` leave the parameter and return types open unless we pin them
+down with a type annotation. Instead of annotating signatures by hand, a smart
+constructor can fix `f` from a native Haskell function and build a `Value`:
 
-To evaluate a call, we want to pass a signature straight to `alignArgs`,
-replacing each parameter's `Name` with `Maybe Value`. As written, `Sig f`
-hardcodes `Name`, so it cannot be an instance of `Traversable`. Generalizing
-`Name` to a type parameter `p` in the **last** position fixes that:
+```haskell
+mkFun :: Sig f -> f -> Value
+```
+
+Sharing `f` keeps the signature and the function in lockstep: the function's
+type picks the right `Proj` instance for each `Nothing` and checks every
+default, turning arity mismatches---or passing `Just ' '` for an `Int`
+parameter---into compile-time type errors.
+
+#### Revisiting `alignArgs`
+
+Just as closures and native functions share `VFun`, we want `mkFun` to reuse
+`alignArgs`, which already works over any `Traversable`:
+
+```haskell
+alignArgs :: Traversable f => f (Name, Maybe a) -> [Arg a] -> EvalM (f a)
+```
+
+As written, `alignArgs` expects defaults of type `a`. Since call-site arguments
+arrive as `[Arg Value]`, that forces defaults to be `Value`s too: fine for
+`whnfClos`, where `Core` defaults become `Value` thunks, but not for `Sig`,
+where defaults have native Haskell types like `Int` or `Char`.
+
+We can decouple the two by having `alignArgs` only match arguments to parameter
+names, leaving unapplied parameters as `Nothing` to be handled elsewhere:
+
+```haskell
+alignArgs :: Traversable f => f Name -> [Arg a] -> EvalM (f (Maybe a))
+```
+
+Adapting `whnfClos` is a simple change: it passes just the parameter names to
+`alignArgs` and resolves any `Nothing` from its `Core` defaults afterward.
+
+Next, to pass `Sig` to `alignArgs`, we need `Sig` to be `Traversable`.
+Generalizing `Name` to a trailing type parameter `p` lets GHC derive the
+instance (via `DeriveTraversable` and `StandaloneDeriving`):
 
 ```haskell
 data Sig f p where
@@ -553,10 +545,15 @@ deriving instance Foldable    (Sig f)
 deriving instance Traversable (Sig f)
 ```
 
-Because `p` sits last and is unconstrained by the GADT index `f`, GHC's
-`DeriveTraversable` (with `StandaloneDeriving`) derives `Traversable (Sig f)`
-out of the box. Now `alignArgs` accepts `Sig f Name` directly and returns
-`EvalM (Sig f (Maybe Value))`, preserving the signature's exact structure:
+With `p` in the last position, GHC derives `Traversable (Sig f)` for us (using
+`DeriveTraversable` and `StandaloneDeriving`). Specialized to `Sig f`,
+`alignArgs` has type:
+
+```haskell
+alignArgs :: Sig f Name -> [Arg Value] -> EvalM (Sig f (Maybe Value))
+```
+
+Which lets `mkFun` pass the signature straight through:
 
 ```haskell
 mkFun :: Sig f Name -> f -> Value
@@ -604,8 +601,8 @@ deriving instance Foldable    (Sig f r)
 deriving instance Traversable (Sig f r)
 ```
 
-`Param` takes one argument `a` off `a -> b` and leaves `b`—for example,
-`Param "n" (Just 0) :: Sig (Int -> r) r Name`—while `(:>)` chains two
+`Param` takes one argument `a` off `a -> b` and leaves `b`---for example,
+`Param "n" (Just 0) :: Sig (Int -> r) r Name`---while `(:>)` chains two
 signatures end-to-end (`Sig a b p` followed by `Sig b c p` yields `Sig a c p`),
 with no terminator at the end.
 
@@ -629,7 +626,7 @@ mkFun sig f = VFun $ \args -> do
         _                  -> throwM TooFewArgs
 ```
 
-Finally, three small helpers—`(?=)` for optional defaults, an `IsString`
+Finally, three small helpers---`(?=)` for optional defaults, an `IsString`
 instance for required parameters, and `(#)` to put the function first—eliminate
 the remaining syntactic noise:
 
@@ -649,10 +646,7 @@ instance (f ~ (a -> r), p ~ Name, Proj a) => IsString (Sig f r p) where
 
 The `~` equalities on the `IsString` instance are just there to make GHC accept
 it. With `(#)` binding looser than `(:>)` and `(?=)`, the parentheses disappear
-too.
-
-Now `padLeft` reads almost like its Jsonnet counterpart, just attaching
-parameter metadata to the function:
+too. Now `padLeft` behaves and even reads almost like its Jsonnet counterpart:
 
 ```haskell
 -- Jsonnet: padLeft(str, len, ch=' ')
