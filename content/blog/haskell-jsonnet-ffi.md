@@ -569,26 +569,22 @@ mkFun sig f = VFun (alignArgs sig >=> flip go f)
         (\g -> g <$> resolveArg mVal mDef) >=> go rest
 ```
 
-Registering `padLeft` now handles positional, named, and defaulted calls alike:
+`padLeft` now handles positional, named, and defaults:
 
 ```haskell
-"padLeft" ~> mkFun
+mkFun
     (("str", Nothing) ::: ("len", Nothing) ::: ("ch", Just ' ') ::: Ret)
     padLeft
 ```
 
 #### Difference-list signatures
 
-Writing signatures like the one above across dozens of `std` functions still has
-two syntactic warts: every signature needs a trailing `Ret`, and spelling out
-`("str", Nothing)` or `("ch", Just ' ')` for every parameter adds a lot of tuple
-noise.
+`Sig f p` gives us full type safety and in-place traversal, yet writing
+signatures like the one above across dozens of std functions feels a bit clunky.
 
-Look at `go` above, though: `(:::)` already maps to `(>=>)`, and `Ret` is only
-there at the end to run `forceWHNF . inj` because the return type `r` is hidden
-inside `Ret`. If we instead index `Sig` as a type-level difference
-list---tracking both the input function type `f` and the remaining type `r`---we
-expose `r` directly and `Ret` disappears:
+To drop `Ret`, we can use the difference-list trick, indexing `Sig` by both the
+input function type `f` and the remaining type `r` after consuming its
+parameters:
 
 ```haskell
 infixr 2 :>
@@ -602,7 +598,7 @@ deriving instance Foldable    (Sig f r)
 deriving instance Traversable (Sig f r)
 ```
 
-`Param` _peels_ one argument off `a -> b` (e.g. `Param "n" (Just 0) :: Sig (Int
+`Param` takes one argument off `a -> b` (e.g. `Param "n" (Just 0) :: Sig (Int
 -> r) r Name`), and `(:>)` chains signatures end-to-end without a terminator.
 Keeping `p` last preserves the derived `Traversable` instance; `Inj r` and
 `forceWHNF . inj` lift straight out into `mkFun`:
