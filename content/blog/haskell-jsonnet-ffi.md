@@ -26,9 +26,9 @@ an evaluation semantics).
 Back when I first started haskell-jsonnet, the project wasn’t much more than a
 toy interpreter, and performance was _very_ poor. After leaving it on the back
 burner for over five years, I recently picked it back up and re-implemented
-several bits, getting decent performance at last. Benchmarking the current
-version, however, pointed to perhaps the last clear bottleneck: the standard
-library.
+several bits, getting decent performance at last. Benchmarking and profiling the
+current version, however, pointed to perhaps the last clear bottleneck: the
+standard library.
 
 Following the official specification, the bulk of `std.jsonnet` is self-hosted
 in roughly 1,700 lines of pure Jsonnet, backed by a small kernel of built-in
@@ -359,7 +359,7 @@ Instead of applying one argument at a time, Jsonnet passes all call-site
 arguments together as a list of positional or named values:
 
 ```haskell
-data Arg a = Pos a | Named Name a
+data Arg a = Pos a | Named Name a -- 'Name' is a type alias for 'Text'
 ```
 
 When evaluating a function call, the interpreter forces the callee and
@@ -529,11 +529,10 @@ alignArgs :: Traversable f => f Name -> [Arg a] -> EvalM (f (Maybe a))
 ```
 
 Adapting `whnfClos` is a simple change: it passes just the parameter names to
-`alignArgs` and resolves any `Nothing` from its `Core` defaults afterward.
-
-Next, to pass `Sig` to `alignArgs`, we need `Sig` to be `Traversable`.
-Generalizing `Name` to a trailing type parameter `p` lets GHC derive the
-instance (via `DeriveTraversable` and `StandaloneDeriving`):
+`alignArgs` and resolves any `Nothing` from its `Core` defaults afterward or
+fail. Next, to pass `Sig` to `alignArgs`, we need `Sig` to be `Traversable`.
+Generalizing `Name` to a trailing type parameter `p` lets GHC derive an
+instance, via `DeriveTraversable` and `StandaloneDeriving`:
 
 ```haskell
 data Sig f p where
@@ -545,25 +544,33 @@ deriving instance Foldable    (Sig f)
 deriving instance Traversable (Sig f)
 ```
 
-With `p` in the last position, GHC derives `Traversable (Sig f)` for us (using
-`DeriveTraversable` and `StandaloneDeriving`). Specialized to `Sig f`,
-`alignArgs` has type:
+Specialized to `Sig f`, `alignArgs` has type:
 
 ```haskell
 alignArgs :: Sig f Name -> [Arg Value] -> EvalM (Sig f (Maybe Value))
 ```
 
-Which lets `mkFun` pass the signature straight through:
+To evaluate an aligned signature, `applyArg` feeds a resolved argument---or throws
+`TooFewArgs` if missing---to a curried function as a Kleisli arrow:
+
+```haskell
+applyArg :: Maybe (EvalM a) -> (a -> b) -> EvalM b
+applyArg mArg g = g <$> fromMaybe (throwM TooFewArgs) mArg
+```
+
+Call-site arguments override defaults, and `(<|>)` on `Maybe` does just that.
+With `applyArg` in place, `mkFun` aligns the arguments over `Sig` and folds
+`(:::)` into `(>=>)`:
 
 ```haskell
 mkFun :: Sig f Name -> f -> Value
-mkFun sig f = VFun (alignArgs sig >=> go f)
+mkFun sig f = VFun (alignArgs sig >=> flip go f)
   where
-    go :: g -> Sig g (Maybe Value) -> EvalM Value
-    go r Ret                          = forceWHNF (inj r)
-    go g ((Just x, _)       ::: rest) = proj x >>= \ !v -> go (g v) rest
-    go g ((Nothing, Just d) ::: rest) = go (g d) rest
-    go _ ((Nothing, Nothing) ::: _)   = throwM TooFewArgs
+    go :: Sig g (Maybe Value) -> g -> EvalM Value
+    go Ret = forceWHNF . inj
+    go ((mVal, mDef) ::: rest) =
+        applyArg (proj <$> mVal <|> pure <$> mDef)
+            >=> go rest
 ```
 
 Registering `padLeft` now typechecks the entire signature against `Text -> Int
@@ -608,22 +615,16 @@ with no terminator at the end.
 
 Because `p` is still the last type parameter, `Traversable (Sig f r)` derives
 just as before. Once `alignArgs` populates each `Param` with `Maybe Value`,
-evaluating a signature maps `(:>)` straight to Kleisli composition `(>=>)`, and
+evaluating a signature maps `(:>)` straight to `(>=>)` again, and
 `Inj r` moves onto `mkFun`:
 
 ```haskell
 mkFun :: Inj r => Sig f r Name -> f -> Value
-mkFun sig f = VFun $ \args -> do
-    aligned <- alignArgs sig args
-    res     <- go aligned f
-    forceWHNF (inj res)
+mkFun sig f = VFun (alignArgs sig >=> flip go f >=> forceWHNF . inj)
   where
     go :: Sig g s (Maybe Value) -> g -> EvalM s
-    go (s1 :> s2)        = go s1 >=> go s2
-    go (Param mVal mDef) = \g -> case (mVal, mDef) of
-        (Just val, _)      -> proj val >>= \ !v -> pure (g v)
-        (Nothing, Just d)  -> pure (g d)
-        _                  -> throwM TooFewArgs
+    go (s1 :> s2) = go s1 >=> go s2
+    go (Param mVal mDef) = applyArg (proj <$> mVal <|> pure <$> mDef)
 ```
 
 Finally, three small helpers---`(?=)` for optional defaults, an `IsString`
