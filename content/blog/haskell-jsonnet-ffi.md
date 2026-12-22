@@ -621,9 +621,10 @@ mkFun sig f = VFun (alignArgs sig >=> flip go f >=> forceWHNF . inj)
     go (s1 :> s2)        = go s1 >=> go s2
 ```
 
-Finally, three small helpers---`(?=)` for optional defaults, an `IsString`
-instance for required parameters, and `(#)` to put the function first---remove
-the remaining noise:
+With `(:>)` in place, three small helpers---`(?=)` for optional defaults, an
+`IsString` instance for required parameters, and `(#)` to put the function
+first---give us a compact DSL for adding `std` functions while keeping their
+signatures easy to read (and safe):
 
 ```haskell
 infix 3 ?=
@@ -638,10 +639,9 @@ instance (f ~ (a -> r), p ~ Name, Proj a) => IsString (Sig f r p) where
 (#) :: Inj r => f -> Sig f r Name -> Value
 (#) = flip mkFun
 ```
-
 The `~` equalities on the `IsString` instance are just there to make GHC accept
 it. With `(#)` binding looser than `(:>)` and `(?=)`, the parentheses disappear
-too. Now `padLeft` behaves and even reads almost like its Jsonnet counterpart:
+too. Now `padLeft` behaves and even reads _almost_ like its Jsonnet counterpart:
 
 ```haskell
 -- Jsonnet: padLeft(str, len, ch=' ')
