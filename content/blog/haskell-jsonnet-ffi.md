@@ -200,7 +200,7 @@ Because `proj` runs in `EvalM`--and native primitives themselves can throw
 runtime errors--applying a native function cannot be pure. `VFun` has to return
 `EvalM Value`:
 
-```haskell
+```haskell {hl_lines=[4]}
 data Value
     = ...
     | VClos Env [(Name, Maybe Core)] Core
@@ -302,12 +302,10 @@ instance (Inj a, Proj b) => Proj (a -> EvalM b) where
         other -> throwTypeMismatch "function" other
 ```
 
-Constraints flip contravariantly--`(Inj a, Proj b)` instead of `(Proj a, Inj
-b)`--and forcing v up front rejects non-functions immediately, even on an empty
-array.
-
-Here `whnfClos` is the evaluator's closure-application. With that, `filterM ::
-Monad m => (a -> m Bool) -> Vector a -> m (Vector a)`, can be instantiated as
+Constraints flip---`(Inj a, Proj b)` instead of `(Proj a, Inj b)`---and forcing v
+up front rejects non-functions immediately, even on an empty array. Here
+`whnfClos` is the evaluator's closure-application. With that, `filterM :: Monad
+m => (a -> m Bool) -> Vector a -> m (Vector a)`, can be instantiated as
 `V.filterM @EvalM @Value`.
 
 #### Beyond positional arguments
