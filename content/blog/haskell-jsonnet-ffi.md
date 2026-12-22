@@ -316,6 +316,11 @@ We can cover a lot of ground with the scaffolding we've done, and so we could
 certainly stop here.
 
 ```haskell
+import Data.Aeson qualified as JSON
+import Data.ByteString qualified as B
+import Data.Text.Encoding qualified as T
+import Data.Vector qualified as V
+
 std :: Object
 std = Object.fromList
     [ "codepoint"  ~> ord
