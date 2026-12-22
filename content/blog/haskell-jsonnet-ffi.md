@@ -607,12 +607,10 @@ deriving instance Foldable    (Sig f r)
 deriving instance Traversable (Sig f r)
 ```
 
-`Param` peels one argument off `a -> b` (e.g.
-`Param "n" (Just 0) :: Sig (Int -> r) r Name`), and `(:>)` chains signatures
-end-to-end without a terminator. Keeping `p` last preserves the derived
-`Traversable` instance; `Inj r` and `forceWHNF . inj` lift straight out into
-`mkFun`, leaving `go` to apply each `Param` with `fmap` and map `(:>)` to
-`(>=>)`:
+`Param` _peels_ one argument off `a -> b` (e.g. `Param "n" (Just 0) :: Sig (Int ->
+r) r Name`), and `(:>)` chains signatures end-to-end without a terminator.
+Keeping `p` last preserves the derived `Traversable` instance; `Inj r` and
+`forceWHNF . inj` lift straight out into `mkFun`:
 
 ```haskell
 mkFun :: Inj r => Sig f r Name -> f -> Value
@@ -642,12 +640,8 @@ instance (f ~ (a -> r), p ~ Name, Proj a) => IsString (Sig f r p) where
 ```
 
 The `~` equalities on the `IsString` instance are just there to make GHC accept
-it---`IsString` expects a type constructor applied to type variables, so writing
-`Sig (a -> r) r Name` directly gets rejected by the instance head rules. With
-`(#)` binding looser than `(:>)` and `(?=)`, the parentheses disappear too.
-
-Now `padLeft` reads almost like its Jsonnet counterpart, just attaching
-parameter metadata to the function:
+it. With `(#)` binding looser than `(:>)` and `(?=)`, the parentheses disappear
+too. Now `padLeft` behaves and even reads almost like its Jsonnet counterpart:
 
 ```haskell
 -- Jsonnet: padLeft(str, len, ch=' ')
