@@ -529,10 +529,11 @@ alignArgs :: Traversable f => f Name -> [Arg a] -> EvalM (f (Maybe a))
 ```
 
 Adapting `whnfClos` is a simple change: it passes just the parameter names to
-`alignArgs` and resolves any `Nothing` from its `Core` defaults afterward or
-fail. Next, to pass `Sig` to `alignArgs`, we need `Sig` to be `Traversable`.
-Generalizing `Name` to a trailing type parameter `p` lets GHC derive an
-instance, via `DeriveTraversable` and `StandaloneDeriving`:
+`alignArgs` and resolves any `Nothing` from its `Core` defaults afterward.
+
+Next, to pass `Sig` to `alignArgs`, we need `Sig` to be `Traversable`.
+Generalizing `Name` to a trailing type parameter `p` lets GHC derive the
+instance (via `DeriveTraversable` and `StandaloneDeriving`):
 
 ```haskell
 data Sig f p where
@@ -544,57 +545,55 @@ deriving instance Foldable    (Sig f)
 deriving instance Traversable (Sig f)
 ```
 
-Specialized to `Sig f`, `alignArgs` has type:
+Specialized to `Sig f`, `alignArgs` now has type:
 
 ```haskell
 alignArgs :: Sig f Name -> [Arg Value] -> EvalM (Sig f (Maybe Value))
 ```
 
-To evaluate an aligned signature, `applyArg` feeds a resolved argument---or throws
-`TooFewArgs` if missing---to a curried function as a Kleisli arrow:
+To resolve a single parameter, call-site arguments override defaults, and
+`(<|>)` on `Maybe` does just that:
 
 ```haskell
-applyArg :: Maybe (EvalM a) -> (a -> b) -> EvalM b
-applyArg mArg g = g <$> fromMaybe (throwM TooFewArgs) mArg
+resolveArg :: Proj a => Maybe Value -> Maybe a -> EvalM a
+resolveArg mVal mDef =
+    fromMaybe (throwM TooFewArgs) (proj <$> mVal <|> pure <$> mDef)
 ```
 
-Call-site arguments override defaults, and `(<|>)` on `Maybe` does just that.
-With `applyArg` in place, `mkFun` aligns the arguments over `Sig` and folds
-`(:::)` into `(>=>)`:
+With `resolveArg` in place, `mkFun` aligns the arguments over `Sig`, applies
+each resolved argument, and folds `(:::)` into Kleisli composition
+`(>=>)`:
 
 ```haskell
 mkFun :: Sig f Name -> f -> Value
 mkFun sig f = VFun (alignArgs sig >=> flip go f)
   where
     go :: Sig g (Maybe Value) -> g -> EvalM Value
-    go Ret = forceWHNF . inj
+    go Ret                     = forceWHNF . inj
     go ((mVal, mDef) ::: rest) =
-        applyArg (proj <$> mVal <|> pure <$> mDef)
-            >=> go rest
+        (\g -> fmap g (resolveArg mVal mDef)) >=> go rest
 ```
 
-Registering `padLeft` now typechecks the entire signature against `Text -> Int
--> Char -> Text` and supports positional, named, and defaults:
+Registering `padLeft` now handles positional, named, and defaulted calls alike:
 
 ```haskell
-mkFun 
-    (("str", Nothing) ::: ("len", Nothing) ::: ("ch", Just ' ') ::: Ret) 
+"padLeft" ~> mkFun
+    (("str", Nothing) ::: ("len", Nothing) ::: ("ch", Just ' ') ::: Ret)
     padLeft
 ```
 
-Notice that `padLeft` itself never touches `Maybe Char`: `mkFun` resolves
-omitted parameters from `Sig` and feeds defaults seamlessly to `f`, so the
-underlying Haskell function stays a plain `Text -> Int -> Char -> Text`.
-
 #### Difference-list signatures
 
-`Sig f p` gives us full type safety and in-place traversal, yet writing
-signatures like the one above across dozens of `std` functions feels a bit
-clunky.
+Writing signatures like the one above across dozens of `std` functions still has
+two syntactic warts: every signature needs a trailing `Ret`, and spelling out
+`("str", Nothing)` or `("ch", Just ' ')` for every parameter adds a lot of
+tuple noise.
 
-To drop `Ret`, we can use the **difference-list** trick,
-indexing `Sig` by _both_ the input function type `f` and the remaining type `r`
-after consuming its parameters:
+Look at `go` above, though: `(:::)` already maps to `(>=>)`, and `Ret` is only
+there at the end to run `forceWHNF . inj` because the return type `r` is hidden
+inside `Ret`. If we instead index `Sig` as a type-level difference
+list---tracking both the input function type `f` and the remaining type `r`---we
+expose `r` directly and `Ret` disappears:
 
 ```haskell
 infixr 2 :>
@@ -608,32 +607,29 @@ deriving instance Foldable    (Sig f r)
 deriving instance Traversable (Sig f r)
 ```
 
-`Param` takes one argument `a` off `a -> b` and leaves `b`---for example,
-`Param "n" (Just 0) :: Sig (Int -> r) r Name`---while `(:>)` chains two
-signatures end-to-end (`Sig a b p` followed by `Sig b c p` yields `Sig a c p`),
-with no terminator at the end.
-
-Because `p` is still the last type parameter, `Traversable (Sig f r)` derives
-just as before. Once `alignArgs` populates each `Param` with `Maybe Value`,
-evaluating a signature maps `(:>)` straight to `(>=>)` again, and
-`Inj r` moves onto `mkFun`:
+`Param` peels one argument off `a -> b` (e.g.
+`Param "n" (Just 0) :: Sig (Int -> r) r Name`), and `(:>)` chains signatures
+end-to-end without a terminator. Keeping `p` last preserves the derived
+`Traversable` instance; `Inj r` and `forceWHNF . inj` lift straight out into
+`mkFun`, leaving `go` to apply each `Param` with `fmap` and map `(:>)` to
+`(>=>)`:
 
 ```haskell
 mkFun :: Inj r => Sig f r Name -> f -> Value
 mkFun sig f = VFun (alignArgs sig >=> flip go f >=> forceWHNF . inj)
   where
     go :: Sig g s (Maybe Value) -> g -> EvalM s
-    go (s1 :> s2) = go s1 >=> go s2
-    go (Param mVal mDef) = applyArg (proj <$> mVal <|> pure <$> mDef)
+    go (Param mVal mDef) = \g -> fmap g (resolveArg mVal mDef)
+    go (s1 :> s2)        = go s1 >=> go s2
 ```
 
 Finally, three small helpers---`(?=)` for optional defaults, an `IsString`
-instance for required parameters, and `(#)` to put the function first—eliminate
-the remaining syntactic noise:
+instance for required parameters, and `(#)` to put the function first---remove
+the remaining noise:
 
 ```haskell
-infix  3 ?=
-infix  1 #
+infix 3 ?=
+infix 1 #
 
 (?=) :: Proj a => Name -> a -> Sig (a -> b) b Name
 n ?= def = Param n (Just def)
@@ -646,8 +642,12 @@ instance (f ~ (a -> r), p ~ Name, Proj a) => IsString (Sig f r p) where
 ```
 
 The `~` equalities on the `IsString` instance are just there to make GHC accept
-it. With `(#)` binding looser than `(:>)` and `(?=)`, the parentheses disappear
-too. Now `padLeft` behaves and even reads almost like its Jsonnet counterpart:
+it---`IsString` expects a type constructor applied to type variables, so writing
+`Sig (a -> r) r Name` directly gets rejected by the instance head rules. With
+`(#)` binding looser than `(:>)` and `(?=)`, the parentheses disappear too.
+
+Now `padLeft` reads almost like its Jsonnet counterpart, just attaching
+parameter metadata to the function:
 
 ```haskell
 -- Jsonnet: padLeft(str, len, ch=' ')
