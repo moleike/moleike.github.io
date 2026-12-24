@@ -383,9 +383,10 @@ different calling conventions.
 
 Let's look at those two branches, starting with `whnfClos`. In `VClos`,
 parameter defaults are unevaluated `Core` expressions while arguments arrive as
-`Value`s. To evaluate a call, `whnfClos` wraps each default in a lazy thunk,
-aligns the `args` against `params` to obtain one `Value` per parameter, and
-evaluates `body` over the extended lexical environment (`env'`):
+`Value`s. To evaluate a call, `whnfClos` wraps each default in a lazy thunk
+(`mkThunk :: Env -> Core -> Value`), aligns the `args` against `params` to
+obtain one `Value` per parameter, and evaluates `body` over the extended lexical
+environment (`env'`):
 
 ```haskell
 whnfClos :: Env -> [(Name, Maybe Core)] -> Core -> [Arg Value] -> EvalM Value
