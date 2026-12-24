@@ -1,15 +1,15 @@
 ---
 title: "Designing a zero-boilerplate Haskell FFI for Jsonnet with GADTs"
 date: 2026-12-10
-description: "Some thoughts on building apps with Nix"
+description: "Building a type-safe, zero-boilerplate Haskell FFI for Jsonnet using GADTs, typeclasses, and difference-list signatures"
 draft: false
 tags:
-  - haskell
-  - jsonnet
-  - compilers
-  - performance
-  - FFI
-  - GADTs
+- haskell
+- jsonnet
+- compilers
+- performance
+- FFI
+- GADTs
 ---
 
 Six years ago, I started writing [haskell-jsonnet][haskell-jsonnet], a
@@ -118,7 +118,7 @@ data Value
 
 ## Projecting and Injecting Values
 
-Marshaling between Haskell types and Value splits naturally into two
+Marshaling between Haskell types and `Value` splits naturally into two
 typeclasses:
 
 ```haskell
@@ -127,7 +127,6 @@ class Proj a where
 
 class Inj a where
     inj :: a -> Value
-
 ```
 
 ```haskell
@@ -135,7 +134,7 @@ instance Inj Value where
     inj = id
 
 instance Proj Value where
-    proj = Value.forceWHNF
+    proj = pure
 
 instance Inj Double where
     inj = VNum
@@ -148,16 +147,18 @@ instance Proj Double where
 
 Which we can think of as a partial bijection:
 
- - `inj :: a -> Value` is pure and total (embedding a known Haskell type into
-   Value cannot fail).
- - `proj :: Value -> EvalM a` is monadic and fallible (`EvalM` derives
-   `MonadThrow`). Jsonnet is lazy and dynamically typed, so `proj` must call
-   `forceWHNF` and throws a `TypeMismatch` on the wrong constructor.
+- `inj :: a -> Value` is pure and total (embedding a known Haskell type into
+  `Value` cannot fail).
+- `proj :: Value -> EvalM a` is monadic and fallible (`EvalM` derives
+  `MonadThrow`). Jsonnet is lazy and dynamically typed, so `proj` calls
+  `forceWHNF` whenever it needs to inspect a constructor and throws a
+  `TypeMismatch` on the wrong one (while `proj @Value` is `pure`, passing thunks
+  through untouched).
 
 #### Enforcing narrower invariants
 
-`Proj` isn't limited to checking top-level Values, instances can be composed to
-enforce stricter Haskell types. Because Jsonnet has no character primitive,
+`Proj` isn't limited to checking top-level `Value`s; instances can be composed
+to enforce stricter Haskell types. Because Jsonnet has no character primitive,
 `Proj Char` builds on `Proj Text` and accepts only single-character strings:
 
 ```haskell
@@ -181,14 +182,14 @@ instance Proj Char where
 ```
 
 `Proj Int` does the same for integral `Double`.
-   
+
 #### Lifting functions
 
 With data crossing the boundary cleanly, how do we lift a plain Haskell function
-like `padLeft :: Text -> Int -> Char -> Text` into a Value?
+like `padLeft :: Text -> Int -> Char -> Text` into a `Value`?
 
 Since Haskell functions are curried, a single recursive `Inj` instance for `a ->
-b` handles any arity--except a pure VFun immediately gets in the way:
+b` handles any arity--except a pure `VFun` immediately gets in the way:
 
 ```haskell
 instance (Proj a, Inj b) => Inj (a -> b) where
@@ -236,7 +237,7 @@ This covers:
 - Unicode conversions (`ord :: Char -> Int` and `chr :: Int -> Char`).
 - Polymorphic math functions like `sin :: Floating a => a -> a` (instantiating
   `a` at `Double` via `TypeApplications`).
-  
+
 #### Collections
 
 Jsonnet arrays are backed by `VArr (Vector Value)`, so marshaling `Vector a`
@@ -253,14 +254,14 @@ instance Proj a => Proj (Vector a) where
 ```
 
 Instantiating `a` to `Value` gives us `"reverse" ~> V.reverse @Value`, reversing
-the array without projecting elements. Delegating `[a]` to `Vector a` via
-`V.fromList` and `V.toList` (alongside `Word8`) likewise unlocks `"encodeUTF8"`
-and `"decodeUTF8"`.
+the array without projecting elements (and leaving element thunks unforced).
+Delegating `[a]` to `Vector a` via `V.fromList` and `V.toList` (alongside
+`Word8`) likewise unlocks `"encodeUTF8"` and `"decodeUTF8"`.
 
 #### Monadic primitives
 
 Not every builtin is pure, e.g. `std.parseJson` should fail at runtime on
-malformed input . Because VFun already returns `EvalM Value`, an overlapping
+malformed input. Because `VFun` already returns `EvalM Value`, an overlapping
 instance handles a terminal `EvalM` result directly:
 
 ```haskell
@@ -295,14 +296,14 @@ function runs in `EvalM`, we project into `a -> EvalM b`:
 instance (Inj a, Proj b) => Proj (a -> EvalM b) where
     proj v = Value.forceWHNF v >>= \case
         VFun f -> pure $ \x -> proj =<< f (inj x)
-        VClos env ps body -> pure $ \x -> proj =<< whnfClos ps body env [inj x]
+        VClos env ps body -> pure $ \x -> proj =<< whnfClos env ps body [inj x]
         other -> throwTypeMismatch "function" other
 ```
 
 Constraints flip---`(Inj a, Proj b)` instead of `(Proj a, Inj b)`---and forcing
-v up front rejects non-functions immediately, even on an empty array. Here
-`whnfClos` is the evaluator's closure-application. With that, `filterM :: Monad
-m => (a -> m Bool) -> Vector a -> m (Vector a)`, can be instantiated as
+`v` up front rejects non-functions immediately, even on an empty array. Here
+`whnfClos` is the evaluator's closure-application helper. With that, `filterM
+:: Monad m => (a -> m Bool) -> Vector a -> m (Vector a)` can be instantiated as
 `V.filterM @EvalM @Value`.
 
 #### Beyond positional arguments
@@ -384,7 +385,7 @@ Let's look at those two branches, starting with `whnfClos`. In `VClos`,
 parameter defaults are unevaluated `Core` expressions while arguments arrive as
 `Value`s. To evaluate a call, `whnfClos` wraps each default in a lazy thunk,
 aligns the `args` against `params` to obtain one `Value` per parameter, and
-evalutes `body` over the extended lexical environment (`env'`):
+evaluates `body` over the extended lexical environment (`env'`):
 
 ```haskell
 whnfClos :: Env -> [(Name, Maybe Core)] -> Core -> [Arg Value] -> EvalM Value
@@ -441,7 +442,7 @@ front, while `whnfFun` moves out of the evaluator and into `Inj (a -> b)`:
 
 ```haskell
 instance (Proj a, Inj b) => Inj (a -> b) where
-    inj f = VFun $ whnfFun (proj >=> forceWHNF . inj . f)
+    inj f = VFun $ whnfFun (proj >=> pure . inj . f)
 ```
 
 Every callable now handles `[Arg Value]` where its `VFun` is constructed:
@@ -502,7 +503,7 @@ Because both fields share `f`, the Haskell function and signature are in
 lockstep. An `Inj (Fn f)` instance can then replace `Inj (a -> b)`, injecting
 _signed_ functions into `Value` through the same typeclass as everything else.
 
-#### Revisiting `alignArgs`
+### Revisiting `alignArgs`
 
 Just as closures and native functions share `VFun`, we want `Inj (Fn f)` to
 reuse `alignArgs`, which already works over any `Traversable`:
@@ -567,7 +568,7 @@ instance Inj (Fn f) where
     inj (f :# sig) = VFun (alignArgs sig >=> flip go f)
       where
         go :: Sig g (Maybe Value) -> g -> EvalM Value
-        go Ret                     = forceWHNF . inj
+        go Ret                     = pure . inj
         go ((mVal, mDef) ::: rest) =
             (\g -> fmap g (resolveArg mVal mDef)) >=> go rest
 ```
@@ -580,10 +581,11 @@ padLeft :#
     ("str", Nothing) ::: ("len", Nothing) ::: ("ch", Just ' ') ::: Ret
 ```
 
-#### Difference-list signatures
+### Difference-list signatures
 
 `Sig f p` gives us full type safety and in-place traversal, yet writing
-signatures like the one above across dozens of std functions feels a bit clunky.
+signatures like the one above across dozens of `std` functions feels a bit
+clunky.
 
 To drop `Ret`, we can use the difference-list trick, indexing `Sig` by both the
 input function type `f` and the remaining type `r` after consuming its
@@ -620,7 +622,7 @@ infix 1 :#
 data Fn f r = f :# Sig f r Name
 
 instance Inj r => Inj (Fn f r) where
-    inj (f :# sig) = VFun (alignArgs sig >=> flip go f >=> forceWHNF . inj)
+    inj (f :# sig) = VFun (alignArgs sig >=> flip go f >=> pure . inj)
       where
         go :: Sig g s (Maybe Value) -> g -> EvalM s
         go (Param mVal mDef) = \g -> fmap g (resolveArg mVal mDef)
@@ -653,22 +655,27 @@ padLeft :# "str" :> "len" :> "ch" ?= ' '
 
 Only much faster.
 
-Because `Sig` marks the end of the parameter list, `Inj (Fn f r)` only
-constrains the final return type `Inj r`. That lets us drop our earlier
-`{-# OVERLAPPING #-}` `Inj (a -> EvalM b)` instance in favor of a plain `Inj`
-instance for `EvalM`:
+#### Monadic functions, revisited
+
+One last wrinkle: replacing `Inj (a -> b)` with `Inj (Fn f r)` leaves our
+overlapping `Inj (a -> EvalM b)` instance behind---and thinking about it, we
+never really needed it. We do have a value for suspended computations, `VThunk`,
+which additionally we can use for lifting errors into values:
 
 ```haskell
 instance Inj a => Inj (EvalM a) where
     inj = VThunk . fmap inj
 ```
 
-Wrapping `EvalM` in `VThunk` also lets monadic actions serve as default values
-for formal parameters---which we need because Jsonnet values and functions can
-fail.
+To avoid returning thunks, we just force the return value in `Inj (Fn f r)`
+(`forceWHNF` is a no-op on values already in WHNF):
 
-For monadic functions like `parseJson` and `filter`, `inj` produces a `VThunk`
-that `forceWHNF` runs right away:
+```haskell {hl_lines=[2]}
+instance Inj r => Inj (Fn f r) where
+    inj (f :# sig) = VFun (alignArgs sig >=> flip go f >=> forceWHNF . inj)
+```
+
+Pure and monadic builtins now sit side by side:
 
 ```haskell
 builtins :: Object
@@ -695,32 +702,31 @@ std.minArray(arr, keyF=id, onEmpty=error 'Expected at least one element in array
 ```
 
 `minArray` returns the smallest element of `arr` ordered by `keyF`, or returns
-`onEmpty` when `arr` is empty. In Haskell, we implement it using
-`Value.compare`, an effectful comparison to handle type errors:
+`onEmpty` when `arr` is empty:
 
 ```haskell
 minArray :: [Value] -> (Value -> EvalM Value) -> Value -> EvalM Value
 minArray []       _    onEmpty = pure onEmpty
-minArray (x : xs) keyF _       = foldM step x xs
+minArray (x : xs) keyF _       = foldM go x xs
   where
-    step a b = do
+    go a b = do
         ka <- keyF a
         kb <- keyF b
         c  <- Value.compare ka kb
         pure $ if c == GT then b else a
 ```
 
-Notice that `onEmpty` has type `Value`. Unlike strict `Proj` instances that
-call `forceWHNF`, `proj @Value` is just `pure`, so a caller-supplied `onEmpty`
-passes through unevaluated unless `arr` is empty---where returning it forces
-the thunk.
+where `Value.compare :: Value -> Value -> EvalM Ordering` is a monadic
+comparator that throws on non-comparable value types.
 
-Both defaults now plug straight into the signature:
+Because `proj @Value` is just `pure`, a caller-supplied `onEmpty` passes through
+unforced unless `arr` is empty (where `forceWHNF . inj` forces the returned
+value). Both defaults now plug straight into the signature:
 
 - **`keyF` defaults to `pure`**, since Jsonnet functions can fail.
 - **`onEmpty` defaults via `err`**. Since runtime errors are `MonadThrow`
   effects in `EvalM`, the only way to represent the default error as a `Value`
-  is via `VThunk`---using our new `Inj (EvalM a)` instance:
+  is via `VThunk`---reusing our `Inj (EvalM a)` instance:
 
 ```haskell
 err :: Text -> Value
@@ -734,11 +740,10 @@ err = inj @(EvalM Value) . throwM . RuntimeError
     :> "onEmpty" ?= err "Expected at least one element in array. Got none"
 ```
 
-From the caller's perspective, this behaves just like Jsonnet's
-`std.minArray`: positional and named arguments work, `keyF` and `onEmpty` are
-optional, and `onEmpty` is only forced when `arr` is empty.
+From the user's perspective, this behaves just like Jsonnet's `std.minArray`:
+positional and named arguments work, `keyF` and `onEmpty` are optional, and
+`onEmpty` is only forced when `arr` is empty.
 
 ## Should we rewrite all of `std`?
 
-Rewriting all of it in Haskell would only duplicate that logic and risk subtle
-semantic drift.
+Yadda yadda
