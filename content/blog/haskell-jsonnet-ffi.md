@@ -1,7 +1,7 @@
 ---
 title: "Designing a zero-boilerplate Haskell FFI for Jsonnet with GADTs"
-date: 2026-12-10
-description: "Building a type-safe, zero-boilerplate Haskell FFI for Jsonnet using GADTs, typeclasses, and difference-list signatures"
+date: 2026-12-24
+description: "Building a type-safe, zero-boilerplate Haskell FFI for Jsonnet"
 draft: false
 tags:
 - haskell
@@ -129,31 +129,36 @@ class Inj a where
     inj :: a -> Value
 ```
 
+We can think of the pair as a partial bijection:
+
+- `inj :: a -> Value` is pure and total (embedding a known Haskell type into
+  `Value` cannot fail).
+- `proj :: Value -> EvalM a` is monadic and fallible (`EvalM` derives
+  `MonadThrow`). Jsonnet is lazy and dynamically typed, so projecting into a
+  concrete type must call `forceWHNF` and throw a `TypeMismatch` on the wrong
+  constructor:
+
 ```haskell
-instance Inj Value where
-    inj = id
-
-instance Proj Value where
-    proj = pure
-
 instance Inj Double where
     inj = VNum
 
 instance Proj Double where
     proj v = Value.forceWHNF v >>= \case
         VNum n -> pure n
-        other -> throwTypeMismatch "number" other
+        other  -> throwTypeMismatch "number" other
 ```
 
-Which we can think of as a partial bijection:
+For `Value` itself, `inj` and `proj` are identities. Crucially, `proj @Value` is
+`pure` rather than `forceWHNF`, keeping thunks unevaluated when a function
+passes raw `Value`s around without inspecting them:
 
-- `inj :: a -> Value` is pure and total (embedding a known Haskell type into
-  `Value` cannot fail).
-- `proj :: Value -> EvalM a` is monadic and fallible (`EvalM` derives
-  `MonadThrow`). Jsonnet is lazy and dynamically typed, so `proj` calls
-  `forceWHNF` whenever it needs to inspect a constructor and throws a
-  `TypeMismatch` on the wrong one (while `proj @Value` is `pure`, passing thunks
-  through untouched).
+```haskell
+instance Inj Value where
+    inj = id
+
+instance Proj Value where
+    proj = pure
+```
 
 #### Enforcing narrower invariants
 
@@ -253,9 +258,9 @@ instance Proj a => Proj (Vector a) where
 ```
 
 Instantiating `a` to `Value` gives us `"reverse" ~> V.reverse @Value`, reversing
-the array without projecting elements (and leaving element thunks unforced).
-Delegating `[a]` to `Vector a` via `V.fromList` and `V.toList` (alongside
-`Word8`) likewise unlocks `"encodeUTF8"` and `"decodeUTF8"`.
+the array without forcing its elements. Delegating `[a]` to `Vector a` via
+`V.fromList` and `V.toList` (alongside `Word8`) likewise unlocks `"encodeUTF8"`
+and `"decodeUTF8"`.
 
 #### Monadic primitives
 
@@ -378,13 +383,13 @@ that invokes a function—both `apply` in the evaluator and our `Proj` instance
 for callbacks—has to branch on `VClos` and `VFun` separately, bridging two
 different calling conventions.
 
-#### Aligning arguments and defaults
+#### Parametric argument alignment
 
 Let's look at those two branches, starting with `whnfClos`. In `VClos`,
 parameter defaults are unevaluated `Core` expressions while arguments arrive as
 `Value`s. To evaluate a call, `whnfClos` wraps each default in a lazy thunk
-(`mkThunk :: Env -> Core -> Value`), aligns the `args` against `params` to
-obtain one `Value` per parameter, and evaluates `body` over the extended lexical
+(`mkThunk :: Env -> Core -> Value`), aligns `args` against `params` to obtain
+one `Value` per parameter, and evaluates `body` over the extended lexical
 environment (`env'`):
 
 ```haskell
@@ -395,23 +400,19 @@ whnfClos env params body args = do
     withEnv env' (whnf body)
 ```
 
-Parameter matching happens in `alignArgs`:
+Parameter matching happens in `alignArgs` (implementation omitted for brevity):
 
 ```haskell
 alignArgs :: Traversable f => f (Name, Maybe a) -> [Arg a] -> EvalM (f a)
 ```
 
 `alignArgs` consumes `Pos` arguments in order, matches `Named` arguments by
-parameter name, falls back to `Just def` when an argument is omitted, and fails
-in `EvalM` on unknown, duplicate, excess, or missing required arguments. Keeping
-it polymorphic in `Traversable f` and `a` ensures that the output preserves the
-exact parameter structure (so `zip` stays safe) without forcing any `Value`s—and
-will let us reuse `alignArgs` beyond plain lists shortly.
-
-As things stand, native functions have no notion of named or default parameters
-at all. Because `VFun` wraps a bare `Value -> EvalM Value`, `whnfFun` can only
-apply `Pos` arguments one at a time across nested `VFun`s and reject any `Named`
-argument:
+parameter name, falls back to the parameter's default when omitted, and fails in
+`EvalM` on unknown, duplicate, excess, or missing required arguments. By
+parametricity, leaving `a` unconstrained ensures `alignArgs` never inspects or
+forces any `Value`s, while abstracting over `Traversable f` preserves the
+parameter structure (keeping `zip` safe) and lets us reuse `alignArgs` beyond
+plain lists shortly.
 
 ```haskell
 whnfFun :: (Value -> EvalM Value) -> [Arg Value] -> EvalM Value
