@@ -183,13 +183,12 @@ instance Proj Char where
 
 `Proj Int` does the same for integral `Double`.
 
-#### Lifting functions
+#### Function types
 
-With data crossing the boundary cleanly, how do we lift a plain Haskell function
-like `padLeft :: Text -> Int -> Char -> Text` into a `Value`?
-
-Since Haskell functions are curried, a single recursive `Inj` instance for `a ->
-b` handles any arity--except a pure `VFun` immediately gets in the way:
+With instances for ground types in place, we can define one for the function
+space. Since Haskell functions are curried, a single recursive `Inj` instance
+for `a -> b` handles any arity--except a pure `VFun` immediately gets in the
+way:
 
 ```haskell
 instance (Proj a, Inj b) => Inj (a -> b) where
@@ -574,8 +573,8 @@ instance Inj (Fn f) where
             (\g -> fmap g (resolveArg mVal mDef)) >=> go rest
 ```
 
-Registering `padLeft` now works directly through `Inj` and handles positional,
-named, and defaulted calls alike:
+We can now pin down `padLeft` to a version that supports positional and named
+arguments:
 
 ```haskell
 padLeft :#
