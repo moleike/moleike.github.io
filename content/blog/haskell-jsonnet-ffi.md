@@ -724,10 +724,10 @@ Because `proj @Value` is just `pure`, a caller-supplied `onEmpty` passes through
 unforced unless `arr` is empty (where `forceWHNF . inj` forces the returned
 value). Both defaults now plug straight into the signature:
 
-- **`keyF` defaults to `pure`**, since Jsonnet functions can fail.
-- **`onEmpty` defaults via `err`**. Since runtime errors are `MonadThrow`
-  effects in `EvalM`, the only way to represent the default error as a `Value`
-  is via `VThunk`---reusing our `Inj (EvalM a)` instance:
+- **`keyF` defaults to `pure`** in place of Jsonnet's `id` (via `Proj (a ->
+  EvalM b)`---again, Jsonnet functions are fallible).
+- **`onEmpty` defaults via `err`**. Since runtime errors are thrown in `EvalM`,
+  we reuse `Inj (EvalM a)` to suspend `throwM` in a `VThunk`:
 
 ```haskell
 err :: Text -> Value
