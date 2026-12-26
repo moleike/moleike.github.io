@@ -694,7 +694,11 @@ defaults in `std` can also be functions or `error` expressions. `std.minArray`
 uses both:
 
 ```jsonnet
-std.minArray(arr, keyF=id, onEmpty=error 'Expected at least one element in array. Got none')
+std.minArray(
+  arr,
+  keyF=id,
+  onEmpty=error 'Expected at least one element in array. Got none'
+)
 ```
 
 `minArray` returns the smallest element of `arr` ordered by `keyF`, or returns
@@ -796,8 +800,10 @@ compare three cases with `tasty-bench`:
 ```haskell
 benchFlattenArrays :: Expr
 benchFlattenArrays =
-    [jsonnet|
-    std.flattenArrays(std.makeArray(5000, function(i) [i, i + 1, i + 2, i + 3]))
+  [jsonnet|
+    std.flattenArrays(
+      std.makeArray(5000, function(i) [i, i + 1, i + 2, i + 3])
+    )
   |]
 ```
 
@@ -828,10 +834,10 @@ directly takes a single line:
 ```
 
 | Version | Time | Allocated | Copied | Peak memory |
-| :--- | ---: | ---: | ---: | ---: |
+| :--- | :--- | ---: | ---: | ---: |
 | `std.jsonnet` | `478 ms ± 22 ms` | `534 MB` | `20 MB` | `737 MB` |
-| Haskell `foldl` | `109 ms ± 9.9 ms` | `524 MB` | `9.2 MB` | `25 MB` |
-| Haskell `flattenArrays` | `30.3 ms ± 1.7 ms` | `143 MB` | `7.2 MB` | `19 MB` |
+| `foldl` | `109 ms ± 9.9 ms` | `524 MB` | `9.2 MB` | `25 MB` |
+| `flattenArrays` | `30.3 ms ± 1.7 ms` | `143 MB` | `7.2 MB` | `19 MB` |
 
 Moving just `foldl` to Haskell makes `flattenArrays` about 4x faster and drops
 peak memory from `737 MB` to `25 MB`. The repeated `a + b` calls in
