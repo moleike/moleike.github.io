@@ -292,9 +292,12 @@ handling.
 
 ### Higher-order functions
 
-Builtins like `std.filter(func, arr)` take a Jsonnet callable, which means
-*projecting* a `Value` into a Haskell function. Since invoking a Jsonnet
-function runs in `EvalM`, we project into `a -> EvalM b`:
+`std.makeArray(sz, func)` is one of the built-in primitives that the runtime
+must provide, and one of the many `std` functions that take a function as an
+argument. Since parameters are always projected from `Value`s via `Proj`,
+higher-order functions need no special treatment---just a `Proj` instance for
+function types. And because invoking a Jsonnet function runs in `EvalM`, we
+project into `a -> EvalM b`:
 
 ```haskell
 instance (Inj a, Proj b) => Proj (a -> EvalM b) where
@@ -305,11 +308,12 @@ instance (Inj a, Proj b) => Proj (a -> EvalM b) where
 ```
 
 Constraints flip---`(Inj a, Proj b)` instead of `(Proj a, Inj b)`---and forcing
-`v` up front rejects non-functions immediately, even on an empty array. Here
-`whnfClos` is the evaluator's closure-application helper (wrapping the single
-positional argument in `Pos`, which we'll meet shortly). With that, `filterM ::
-Monad m => (a -> m Bool) -> Vector a -> m (Vector a)` can be instantiated as
-`V.filterM @EvalM @Value`.
+`v` up front rejects non-functions immediately, even when `sz` is `0`. Here
+`whnfClos` applies an AST closure (`Pos` is for positional argument, explained
+later).
+
+With that, `Vector`'s `generateM :: Monad m => Int -> (Int -> m a) -> m (Vector
+a)` gives us `std.makeArray` directly as `V.generateM @EvalM @Value`.
 
 ### Beyond positional arguments
 
@@ -331,7 +335,7 @@ std = Object.fromList
     , "decodeUTF8" ~> T.decodeUtf8 . B.pack
     , "reverse"    ~> V.reverse @Value
     , "parseJson"  ~> JSON.throwDecodeStrict @JSON.Value @EvalM
-    , "filter"     ~> V.filterM @EvalM @Value
+    , "makeArray"  ~> V.generateM @EvalM @Value
     ]
 ```
 
@@ -675,12 +679,12 @@ builtins = Object.fromList
     [ "codepoint" ~> ord         :# "str"
     , "sin"       ~> sin @Double :# "x"
     , "parseJson" ~> parseJson   :# "str"
-    , "filter"    ~> filterV     :# "func" :> "arr"
+    , "makeArray" ~> makeArray   :# "sz" :> "func"
     -- ...
     ]
   where
     parseJson = JSON.throwDecodeStrict @JSON.Value @EvalM
-    filterV   = V.filterM @EvalM @Value
+    makeArray = V.generateM @EvalM @Value
 ```
 
 ### Non-primitive defaults
@@ -764,8 +768,8 @@ is defined as a single open-recursive object:
 }
 ```
 
-Porting `foldl` to Haskell speeds up `flattenArrays` for free, and right-biased
-object inheritance (`+`) lets us _override_ `foldl`:
+Moving `foldl` to Haskell can provide a faster `flattenArrays` for free, and
+right-biased object inheritance (`+`) lets us _override_ `foldl`:
 
 ```jsonnet
 { a: 1, b: 2 } + { a: 3 } // { a: 3, b: 2 }
@@ -775,3 +779,93 @@ In `haskell-jsonnet`, `Object` forms a `Monoid` under mixin composition (`<>`),
 matching `+`. Building the standard library is then just `stdJsonnet <>
 builtins`: we leave upstream `std.jsonnet` as-is and layer the required
 primitives plus a selected subset of Haskell overrides on the right.
+
+## Benchmarks
+
+Circling back to the original motivation, `flattenArrays` gives us a simple test
+case for measuring how much we can improve `std` methods through our new FFI.
+Since, as we saw above, `flattenArrays` is defined in terms of `foldl`, we can
+compare three cases with `tasty-bench`:
+
+1. **Baseline:** both `foldl` and `flattenArrays` from `std.jsonnet`.
+2. **Haskell `foldl`:** `foldl` overridden in `builtins`, with `flattenArrays`
+   still coming from `std.jsonnet`.
+3. **Haskell `flattenArrays`:** `flattenArrays` overridden directly in
+   `builtins`.
+
+```haskell
+benchFlattenArrays :: Expr
+benchFlattenArrays =
+    [jsonnet|
+    std.flattenArrays(std.makeArray(3000, function(i) [i, i + 1, i + 2, i + 3]))
+  |]
+```
+
+For the second case, we override `foldl` (handling both arrays and strings, as
+Jsonnet's `std.foldl` does):
+
+```haskell
+foldl :: (Value -> Value -> EvalM Value) -> Value -> Value -> EvalM Value
+foldl f xs z = Value.forceWHNF xs >>= \case
+    VArr arr -> V.foldM' f z arr
+    VStr s   -> T.foldlM' (\acc c -> f acc (inj c)) z s
+    v        -> Value.throwTypeMismatch "array or string" v
+```
+
+```haskell
+"foldl" ~> foldl :# "func" :> "arr" :> "init"
+```
+
+Even with `foldl` in Haskell, `std.jsonnet`'s `flattenArrays` still runs
+`function(a, b) a + b` (copying the growing accumulator at every step, making
+allocations quadratic in the number of sub-arrays). For the third case, we can
+avoid that naive implementation by reusing `Data.Vector.concat`, which does
+linear concatenation. With our `Vector` instances, overriding `flattenArrays`
+directly takes a single line:
+
+```haskell
+"flattenArrays" ~> V.concat @Value :# "arrs"
+```
+
+| Variant | Time | Allocated |
+| :--- | ---: | ---: |
+| `std.jsonnet` | `TBD` | `TBD` |
+| Haskell `foldl` | `TBD` | `TBD` |
+| Haskell `flattenArrays` | `TBD` | `TBD` |
+
+## Alternative designs
+
+Before deciding on a GADT encoding, I thought on the following approaches.
+
+An `Applicative` approach à la `optparse-applicative` can handle named and
+optional arguments too:
+
+```haskell
+padLeft <$> req "str" <*> req "width" <*> opt "char" ' ' :: ArgParser Text
+```
+
+Applying `padLeft` through `<$>` and `<*>` bakes the function into the parser,
+erasing its curried type behind `ArgParser Text` and introducing parser
+combinators where we just need a fancy parameter list.
+
+Another option is attaching names and defaults to argument types with
+`DataKinds`, in the style of `servant`:
+
+```haskell
+padLeft :: Arg "str" Text -> Arg "width" Int -> Opt "char" ' ' Char -> Text
+```
+
+This pushes the FFI into the function type, so functions from `text` or `vector`
+cannot be reused as directly as we've shown, adding boilerplate. Type-level
+defaults beyond simple literals become impractical, too.
+
+## Conclusion
+
+Injection-projection pairs bridge dynamic `Value`s and Haskell types, while the
+type-indexed GADT augments plain Haskell functions with parameter names and
+defaults. Together, they give us a scalable, easy-to-use FFI to selectively add
+fast, native versions of common `std` methods without compromising on type
+safety or compatibility with upstream `std.jsonnet`. Because standard libraries
+tend to expose very similar APIs, packages like `text` and `vector` often
+provide near drop-in replacements, as we've seen throughout the post.
+
