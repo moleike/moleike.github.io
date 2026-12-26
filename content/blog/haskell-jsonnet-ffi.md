@@ -797,7 +797,7 @@ compare three cases with `tasty-bench`:
 benchFlattenArrays :: Expr
 benchFlattenArrays =
     [jsonnet|
-    std.flattenArrays(std.makeArray(3000, function(i) [i, i + 1, i + 2, i + 3]))
+    std.flattenArrays(std.makeArray(5000, function(i) [i, i + 1, i + 2, i + 3]))
   |]
 ```
 
@@ -827,21 +827,29 @@ directly takes a single line:
 "flattenArrays" ~> V.concat @Value :# "arrs"
 ```
 
-| Variant | Time | Allocated |
-| :--- | ---: | ---: |
-| `std.jsonnet` | `TBD` | `TBD` |
-| Haskell `foldl` | `TBD` | `TBD` |
-| Haskell `flattenArrays` | `TBD` | `TBD` |
+| Version | Time | Allocated | Copied | Peak memory |
+| :--- | ---: | ---: | ---: | ---: |
+| `std.jsonnet` | `478 ms ± 22 ms` | `534 MB` | `20 MB` | `737 MB` |
+| Haskell `foldl` | `109 ms ± 9.9 ms` | `524 MB` | `9.2 MB` | `25 MB` |
+| Haskell `flattenArrays` | `30.3 ms ± 1.7 ms` | `143 MB` | `7.2 MB` | `19 MB` |
+
+Moving just `foldl` to Haskell makes `flattenArrays` about 4x faster and drops
+peak memory from `737 MB` to `25 MB`. The repeated `a + b` calls in
+`std.jsonnet` still do the same quadratic copies underneath. Replacing
+`flattenArrays` with `V.concat` cuts allocations down to `143 MB` and runtime to
+`30.3 ms` (~16x faster than the baseline).
+
+Even on a single function, these numbers show that the detour to move `std`
+methods into Haskell is well worth it.
 
 ## Alternative designs
 
-Before deciding on a GADT encoding, I thought on the following approaches.
-
-An `Applicative` approach à la `optparse-applicative` can handle named and
-optional arguments too:
+Before deciding on a GADT encoding, I thought on several other common
+approaches. An `Applicative` parser à la `optparse-applicative` can handle named
+and optional arguments too:
 
 ```haskell
-padLeft <$> req "str" <*> req "width" <*> opt "char" ' ' :: ArgParser Text
+padLeft <$> req "str" <*> req "len" <*> opt "ch" ' ' :: ArgParser Text
 ```
 
 Applying `padLeft` through `<$>` and `<*>` bakes the function into the parser,
@@ -852,7 +860,7 @@ Another option is attaching names and defaults to argument types with
 `DataKinds`, in the style of `servant`:
 
 ```haskell
-padLeft :: Arg "str" Text -> Arg "width" Int -> Opt "char" ' ' Char -> Text
+padLeft :: Arg "str" Text -> Arg "len" Int -> Opt "ch" ' ' Char -> Text
 ```
 
 This pushes the FFI into the function type, so functions from `text` or `vector`
