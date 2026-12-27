@@ -3,6 +3,7 @@ title: "Designing a zero-boilerplate Haskell FFI for Jsonnet with GADTs"
 date: 2026-12-24
 description: "Building a type-safe, zero-boilerplate Haskell FFI for Jsonnet"
 draft: false
+discussion_id: 29
 tags:
 - haskell
 - jsonnet
@@ -197,7 +198,8 @@ way:
 
 ```haskell
 instance (Proj a, Inj b) => Inj (a -> b) where
-    inj f = VFun $ \v -> inj . f <$> proj v
+    inj f = VFun $ \v ->
+        proj v >>= \x -> pure (inj (f x))
     -- Couldn't match expected type 'Value' with actual type 'EvalM Value'
 ```
 
@@ -263,9 +265,7 @@ instance Proj a => Proj (Vector a) where
 ```
 
 Instantiating `a` to `Value` gives us `"reverse" ~> V.reverse @Value`, reversing
-the array without forcing its elements. Delegating `[a]` to `Vector a` via
-`V.fromList` and `V.toList` (alongside `Word8`) likewise unlocks `"encodeUTF8"`
-and `"decodeUTF8"`.
+the array without forcing its elements.
 
 ### Monadic primitives
 
@@ -281,14 +281,23 @@ instance {-# OVERLAPPING #-} (Proj a, Inj b) => Inj (a -> EvalM b) where
 `Inj (a -> b)` _peels off_ curried arguments until the final arrow matches here,
 so monadic functions of any arity work.
 
-For `std.parseJson`, rather than writing a `FromJSON` instance for our own
-`Value` type, we define an `Inj JSON.Value` instance and let `aeson` decode via
-its existing `FromJSON JSON.Value` instance. Paired with `Proj ByteString`,
-`std.parseJson` maps straight to `JSON.throwDecodeStrict @JSON.Value @EvalM`
-(`throwDecodeStrict :: (FromJSON a, MonadThrow m) => ByteString -> m a`).
-Because `throwDecodeStrict` reports failures via `MonadThrow` (throwing an
-`AesonException`), decoding errors are routed directly through `EvalM`'s error
-handling.
+For `std.parseJson`, we delegate JSON parsing to `aeson` (`Data.Aeson`). Rather
+than writing a `FromJSON` instance for our own `Value` type, we decode into
+`Aeson.Value` and define `Inj Aeson.Value` to convert the result. Because
+`aeson`—like many Haskell parsing, hashing, and encoding libraries—operates on
+`ByteString`, a `Proj ByteString` instance bridges Jsonnet strings to UTF-8
+bytes:
+
+```haskell
+instance Proj ByteString where
+    proj = fmap encodeUtf8 . proj
+```
+
+With that in place, `std.parseJson` maps straight to
+`Aeson.throwDecodeStrict @Aeson.Value @EvalM`
+(`throwDecodeStrict :: (FromJSON a, MonadThrow m) => ByteString -> m a`),
+routing `AesonException` failures directly through `EvalM`'s error handling via
+`MonadThrow`.
 
 ### Higher-order functions
 
@@ -322,8 +331,6 @@ certainly stop here.
 
 ```haskell
 import Data.Aeson qualified as JSON
-import Data.ByteString qualified as B
-import Data.Text.Encoding qualified as T
 import Data.Vector qualified as V
 
 std :: Object
@@ -331,8 +338,6 @@ std = Object.fromList
     [ "codepoint"  ~> ord
     , "char"       ~> chr
     , "sin"        ~> sin @Double
-    , "encodeUTF8" ~> B.unpack . T.encodeUtf8
-    , "decodeUTF8" ~> T.decodeUtf8 . B.pack
     , "reverse"    ~> V.reverse @Value
     , "parseJson"  ~> JSON.throwDecodeStrict @JSON.Value @EvalM
     , "makeArray"  ~> V.generateM @EvalM @Value
@@ -694,11 +699,16 @@ defaults in `std` can also be functions or `error` expressions. `std.minArray`
 uses both:
 
 ```jsonnet
-std.minArray(
-  arr,
-  keyF=id,
-  onEmpty=error 'Expected at least one element in array. Got none'
-)
+{
+  local id = function(x) x,
+
+  minArray(
+    arr,
+    keyF=id,
+    onEmpty=error 'Expected at least one element in array. Got none'
+  )::
+  // ...
+}
 ```
 
 `minArray` returns the smallest element of `arr` ordered by `keyF`, or returns
@@ -846,7 +856,7 @@ peak memory from `737 MB` to `25 MB`. The repeated `a + b` calls in
 `30.3 ms` (~16x faster than the baseline).
 
 Even on a single function, these numbers show that the detour to move `std`
-methods into Haskell is well worth it.
+methods from Jsonnet into Haskell is well worth it.
 
 ## Alternative designs
 
