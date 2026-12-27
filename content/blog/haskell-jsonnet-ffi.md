@@ -15,12 +15,12 @@ tags:
 
 Six years ago, I started writing [haskell-jsonnet][haskell-jsonnet], a
 [Jsonnet][jsonnet] interpreter in Haskell. Jsonnet is a data-templating language
-that extends JSON's data model with first-class functions and (open-recursive)
-object mixins. Unlike traditional scripting languages, it is pure and hermetic,
-ensuring configuration builds are reproducible. Like Haskell, it also defaults
-to call-by-need evaluation, which pays off on large configurations. These and
-other features are detailed in a _semi_-formal [specification][spec] (including
-an evaluation semantics).
+that extends JSON's data model with first-class functions and object mixins.
+Unlike traditional scripting languages, it is pure and hermetic, ensuring
+configuration builds are reproducible. Like Haskell, it also defaults to
+call-by-need evaluation, which pays off on large configurations. These and other
+features are detailed in a _semi_-formal [specification][spec] (including an
+evaluation semantics).
 
 [jsonnet]: https://jsonnet.org
 
