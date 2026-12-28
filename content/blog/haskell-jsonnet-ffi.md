@@ -755,7 +755,7 @@ err = inj @(EvalM Value) . throwM . RuntimeError
 ```
 
 ```haskell
-"minArray" ~> minArray
+minArray
     :# "arr"
     :> "keyF"    ?= pure
     :> "onEmpty" ?= err "Expected at least one element in array. Got none"
@@ -829,7 +829,8 @@ benchFlattenArrays =
   |]
 ```
 
-For the second case, we override `foldl`:
+For the second case, we override `foldl` with `Data.Vector`'s strict monadic
+left fold (`V.foldM'`):
 
 ```haskell {hl_lines=[7,13]}
 builtins :: Object
@@ -848,11 +849,10 @@ builtins = Object.fromList
 ```
 
 Even with `foldl` in Haskell, `std.jsonnet`'s `flattenArrays` still runs
-`function(a, b) a + b`, copying the growing accumulator at every step, making
-allocations quadratic in the number of sub-arrays. For the third case, we can
-avoid that naive implementation by reusing `Data.Vector.concat`, which does
-linear concatenation. With our `Vector` instances, overriding `flattenArrays`
-directly takes a single line:
+`function(a, b) a + b`, copying the growing accumulator on every
+step---quadratic in the number of sub-arrays. For the third case, we can replace
+it with `Data.Vector.concat`, which does linear concatenation. Overriding
+`flattenArrays` directly takes a single line:
 
 ```haskell
 "flattenArrays" ~> V.concat @Value :# "arrs"
