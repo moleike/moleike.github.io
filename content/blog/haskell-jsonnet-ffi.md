@@ -793,11 +793,12 @@ is defined as a single open-recursive object:
 }
 ```
 
-Moving `foldl` to Haskell can provide a faster `flattenArrays` for free, and
-right-biased object inheritance (`+`) lets us _override_ `foldl`:
+Moving `foldl` to Haskell can give us a faster `flattenArrays` for free:
+Jsonnet's `+` combines right-biased overrides with late-bound `self`, so
+existing methods automatically pick up the overridden field:
 
 ```jsonnet
-{ a: 1, b: 2 } + { a: 3 } // { a: 3, b: 2 }
+{ a: 1, b: self.a + 1 } + { a: 3 } // { a: 3, b: 4 }
 ```
 
 In `haskell-jsonnet`, `Object` forms a `Monoid` under mixin composition (`<>`),
