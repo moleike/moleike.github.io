@@ -457,10 +457,8 @@ instance (Proj a, Inj b) => Inj (a -> b) where
 ```
 
 Every callable now handles `[Arg Value]` where its `VFun` is constructed:
-`apply` reduces to `VFun f -> f args`, `Proj (a -> EvalM b)` collapses to a
-single `VFun` branch passing `[Pos (inj x)]`, and supporting named and default
-arguments for native functions becomes purely an `Inj` problem, outside the
-evaluator.
+`apply` reduces to `VFun f -> f args` and supporting named and default arguments
+for native functions becomes purely an `Inj` problem, outside the evaluator.
 
 ## Typed signatures with a GADT
 
