@@ -110,13 +110,10 @@ data Value
     | VClos Env [(Name, Maybe Core)] Core
 ```
 
-Jsonnet functions evaluate to AST closures (`VClos`, carrying their parameter
-names and optional default expressions), so we need a new constructor on `Value`
-for native Haskell functions. The evaluator only deals in `Value`, not `Text`,
-`Int`, or `Char`. Setting named and default arguments aside for a moment,
-currying (`Text -> (Int -> (Char -> Text))`) turns a multi-argument Haskell
-function into a chain of unary ones, giving us the simplest possible starting
-point:
+`VClos` holds a Jsonnet AST closure, so it can only represent functions written
+in Jsonnet. For native Haskell functions, we use **HOAS**---embedding them
+directly in `Value` as host-language functions rather than syntax. Because
+Jsonnet is _uni-typed_, `a -> b` collapses to `Value -> Value`:
 
 ```haskell {hl_lines=[4]}
 data Value
@@ -199,9 +196,9 @@ instance Proj Char where
 
 ### Function types
 
-With instances for ground types in place, a single recursive `Inj` instance for
-`a -> b` handles curried functions of any arity---except a pure `VFun`
-immediately gets in the way:
+With instances for ground types in place, we can define one for the arrow type
+`(->)`. Because `(->)` is right-associative, a single recursive `Inj (a -> b)`
+instance handles any arity---except a pure `VFun` immediately gets in the way:
 
 ```haskell
 instance (Proj a, Inj b) => Inj (a -> b) where
