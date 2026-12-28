@@ -772,7 +772,7 @@ and maintaining a full rewrite would be a huge burden just to keep feature
 parity with upstream in future versions.
 
 Fortunately, Jsonnet's object model lets us cherry-pick. Upstream `std.jsonnet`
-is defined as a single open-recursive object:
+is defined as a single _open-recursive_ object:
 
 ```jsonnet
 {
@@ -829,8 +829,7 @@ benchFlattenArrays =
   |]
 ```
 
-For the second case, we override `foldl` (with a companion two-argument `Proj`
-instance for binary callbacks):
+For the second case, we override `foldl`:
 
 ```haskell
 foldl :: (Value -> Value -> EvalM Value) -> Value -> Value -> EvalM Value
@@ -844,8 +843,8 @@ foldl f xs z = Value.forceWHNF xs >>= \case
 ```
 
 Even with `foldl` in Haskell, `std.jsonnet`'s `flattenArrays` still runs
-`function(a, b) a + b` (copying the growing accumulator at every step, making
-allocations quadratic in the number of sub-arrays). For the third case, we can
+`function(a, b) a + b`, copying the growing accumulator at every step, making
+allocations quadratic in the number of sub-arrays. For the third case, we can
 avoid that naive implementation by reusing `Data.Vector.concat`, which does
 linear concatenation. With our `Vector` instances, overriding `flattenArrays`
 directly takes a single line:
