@@ -352,8 +352,8 @@ std = Object.fromList
     ]
 ```
 
-However, curried `VFun`s only solve the first half of our mismatch: every call
-still has to pass all arguments positionally.
+However, we still have a mismatch: we can only pass positional arguments, and
+that is just half the story.
 
 ## A unified closure constructor
 
