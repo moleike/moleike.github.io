@@ -84,10 +84,11 @@ impedance mismatch between Jsonnet and Haskell:
   `Char` to a one-character string and `Int` to a `Double` with no fractional
   part.
 
-- **Calling conventions:** Jsonnet functions are uncurried and accept named
-  arguments (`ch='0'`) and optional defaults (`ch=' '`). Haskell functions are
-  curried chains of positional arguments---parameter names and defaults do not
-  exist in `Text -> Int -> Char -> Text`.
+- **Calling conventions:** Jsonnet functions are _n_-ary, supporting both
+  positional and named arguments (`ch='0'`) as well as default values (`ch='
+  '`). Haskell functions are curried and positional: formal parameter names
+  (`s`, `n`, `c`) stay local to the definition, so callers cannot reorder
+  arguments or rely on defaults.
 
 ### Jsonnet values
 
@@ -326,6 +327,10 @@ Constraints flip---`(Inj a, Proj b)` instead of `(Proj a, Inj b)`---and forcing
 `v` up front rejects non-functions immediately, even when `sz` is `0`. Here
 `whnfClos` applies an AST closure (`Pos` wraps a positional argument, explained
 next).
+
+Because `EvalM` sits right after the first arrow, `Proj (a -> EvalM b)` only
+matches unary callbacks---unlike `Inj (a -> b)`, it can't recurse into `a -> (b
+-> EvalM c)`. In practice, `std` only needs unary and binary callbacks anyway.
 
 With that, `Vector`'s `generateM :: Monad m => Int -> (Int -> m a) -> m (Vector
 a)` gives us `std.makeArray` directly as `V.generateM @EvalM @Value`.
