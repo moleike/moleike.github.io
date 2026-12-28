@@ -850,9 +850,9 @@ builtins = Object.fromList
 
 Even with `foldl` in Haskell, `std.jsonnet`'s `flattenArrays` still runs
 `function(a, b) a + b`, copying the growing accumulator on every
-step---quadratic in the number of sub-arrays. For the third case, we can replace
-it with `Data.Vector.concat`, which does linear concatenation. Overriding
-`flattenArrays` directly takes a single line:
+step---quadratic in the number of sub-arrays. For the third case, overriding
+`flattenArrays` with `Data.Vector.concat` gives us linear concatenation in a
+single line:
 
 ```haskell
 "flattenArrays" ~> V.concat @Value :# "arrs"
