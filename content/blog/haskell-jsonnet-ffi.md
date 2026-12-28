@@ -831,15 +831,20 @@ benchFlattenArrays =
 
 For the second case, we override `foldl`:
 
-```haskell
-foldl :: (Value -> Value -> EvalM Value) -> Value -> Value -> EvalM Value
-foldl f xs z = Value.forceWHNF xs >>= \case
-    VArr arr -> V.foldM' f z arr
-    v        -> throwTypeMismatch "array" v
-```
-
-```haskell
-"foldl" ~> foldl :# "func" :> "arr" :> "init"
+```haskell {hl_lines=[7,13]}
+builtins :: Object
+builtins = Object.fromList
+    [ "codepoint" ~> ord         :# "str"
+    , "sin"       ~> sin @Double :# "x"
+    , "parseJson" ~> parseJson   :# "str"
+    , "makeArray" ~> makeArray   :# "sz" :> "func"
+    , "foldl"     ~> foldl       :# "func" :> "arr" :> "init"
+    -- ...
+    ]
+  where
+    parseJson = JSON.throwDecodeStrict @JSON.Value @EvalM
+    makeArray = V.generateM @EvalM @Value
+    foldl     = flip . V.foldM' @EvalM @Value @Value
 ```
 
 Even with `foldl` in Haskell, `std.jsonnet`'s `flattenArrays` still runs
