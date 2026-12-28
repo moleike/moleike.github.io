@@ -14,7 +14,7 @@ tags:
 ---
 
 Six years ago, I started writing [haskell-jsonnet][haskell-jsonnet], a
-[Jsonnet][jsonnet] interpreter in Haskell. sonnet is a data-templating language
+[Jsonnet][jsonnet] interpreter in Haskell. Jsonnet is a data-templating language
 that extends JSON's data model with first-class functions and object mixins. It
 is pure and hermetic, so configuration outputs are reproducible, and---like
 Haskell---it uses call-by-need evaluation. Its core language and evaluation
@@ -22,7 +22,7 @@ semantics are laid out in a _semi_-formal [specification][spec].
 
 [jsonnet]: https://jsonnet.org
 
-Back when I first started haskell-jsonnet, the project wasn't much more than a
+Back when I first started `haskell-jsonnet`, the project wasn't much more than a
 toy interpreter, and performance was _very_ poor. After leaving it on the back
 burner for over five years, I recently picked it back up and re-implemented
 several bits, getting decent performance at last. Benchmarking and profiling the
@@ -34,9 +34,9 @@ in roughly 1,700 lines of pure Jsonnet, backed by a small kernel of built-in
 primitives for things like reflection, numerics, and hashing functions.
 Self-hosting makes bootstrapping easy, but searching, sorting, string
 manipulation, or data-marshaling methods like `std.manifestYamlDoc` would
-benefit from reusing the Haskell ecosystem. Moving toward a mostly native `std`
-meant building a proper foreign function interface (FFI) between Haskell and
-Jsonnet.
+benefit from reusing functions on Hackage. Moving toward a mostly
+native `std` meant building a proper foreign function interface (FFI) between
+Haskell and Jsonnet.
 
 [spec]: https://jsonnet.org/ref/spec.html
 [haskell-jsonnet]: https://github.com/moleike/haskell-jsonnet
@@ -72,22 +72,30 @@ In Jsonnet, we can register native extensions via `std.native`:
 ```jsonnet
 local padLeft = std.native('padLeft');
 
-local nodeName = 'worker-%s' % padLeft(std.toString(i + 1), 3, '0');
+local nodeName(i) = 'worker-%s' % padLeft(std.toString(i), 3, ch='0');
 // generates worker-001, etc.
 ```
 
-We can see, however, an impedance mismatch between Jsonnet and Haskell in the
-type of `padLeft`. Jsonnet is dynamically typed, and its values---a superset of
-JSON---are coarser than Haskell's: a `Char` must map to a string of length one,
-and an `Int` to an integral `Double`.
+Comparing the two definitions of `padLeft`, however, exposes a two-part
+impedance mismatch between Jsonnet and Haskell:
+
+- **Values and types:** Jsonnet is dynamically typed and its value model---a
+  superset of JSON---has fewer distinct primitive types than Haskell's: mapping
+  `Char` to a one-character string and `Int` to a `Double` with no fractional
+  part.
+
+- **Calling conventions:** Jsonnet functions are uncurried and accept named
+  arguments (`ch='0'`) and optional defaults (`ch=' '`). Haskell functions are
+  curried chains of positional arguments---parameter names and defaults do not
+  exist in `Text -> Int -> Char -> Text`.
 
 ### Jsonnet values
 
 Under the hood, the interpreter desugars Jsonnet into a small core AST, `Core`,
 and evaluates it in a monad `EvalM`. Because Jsonnet is lazy, expressions
 evaluate to weak-head normal form (`whnf :: Core -> EvalM Value`), keeping
-delayed computations in `VThunk` until forced with `forceWHNF :: Value -> EvalM
-Value`:
+delayed computations in `VThunk` until forced with `Value.forceWHNF :: Value ->
+EvalM Value`:
 
 ```haskell
 data Value
@@ -101,12 +109,13 @@ data Value
     | VClos Env [(Name, Maybe Core)] Core
 ```
 
-Jsonnet functions evaluate to AST closures (`VClos`), so we need a new
-constructor on `Value` for native Haskell functions. The evaluator knows nothing
-about `Text`, `Int`, or `Char`---it only deals in `Value`. And because Haskell
-functions are curried (`Text -> (Int -> (Char -> Text))`), even a three-argument
-function like `padLeft` is just a chain of unary functions. That gives us the
-simplest possible starting point:
+Jsonnet functions evaluate to AST closures (`VClos`, carrying their parameter
+names and optional default expressions), so we need a new constructor on `Value`
+for native Haskell functions. The evaluator only deals in `Value`, not `Text`,
+`Int`, or `Char`. Setting named and default arguments aside for a moment,
+currying (`Text -> (Int -> (Char -> Text))`) turns a multi-argument Haskell
+function into a chain of unary ones, giving us the simplest possible starting
+point:
 
 ```haskell {hl_lines=[4]}
 data Value
@@ -115,7 +124,7 @@ data Value
     | VFun (Value -> Value)
 ```
 
-## Projecting and Injecting Values
+## Projecting and injecting values
 
 Marshaling between Haskell types and `Value` splits naturally into two
 typeclasses:
@@ -134,8 +143,8 @@ We can think of the pair as a partial bijection:
   `Value` cannot fail).
 - `proj :: Value -> EvalM a` is monadic and fallible (`EvalM` derives
   `MonadThrow`). Jsonnet is lazy and dynamically typed, so projecting into a
-  concrete type must call `forceWHNF` and throw a `TypeMismatch` on the wrong
-  constructor:
+  concrete type must call `Value.forceWHNF` and throw a `TypeMismatch` on the
+  wrong constructor:
 
 ```haskell
 instance Inj Double where
@@ -148,7 +157,7 @@ instance Proj Double where
 ```
 
 For `Value` itself, `inj` and `proj` are identities. Crucially, `proj @Value` is
-`pure` rather than `forceWHNF`, keeping thunks unevaluated when a function
+`pure` rather than `Value.forceWHNF`, keeping thunks unevaluated when a function
 passes raw `Value`s around without inspecting them:
 
 ```haskell
@@ -189,10 +198,9 @@ instance Proj Char where
 
 ### Function types
 
-With instances for ground types in place, we can define one for the function
-space. Since Haskell functions are curried, a single recursive `Inj` instance
-for `a -> b` handles any arity---except a pure `VFun` immediately gets in the
-way:
+With instances for ground types in place, a single recursive `Inj` instance for
+`a -> b` handles curried functions of any arity---except a pure `VFun`
+immediately gets in the way:
 
 ```haskell
 instance (Proj a, Inj b) => Inj (a -> b) where
@@ -279,12 +287,12 @@ instance {-# OVERLAPPING #-} (Proj a, Inj b) => Inj (a -> EvalM b) where
 `Inj (a -> b)` _peels off_ curried arguments until the final arrow matches here,
 so monadic functions of any arity work.
 
-For `std.parseJson`, we delegate JSON parsing to `aeson` (`Data.Aeson`). Rather
-than writing a `FromJSON` instance for our own `Value` type, we decode into
-`Aeson.Value` and define `Inj Aeson.Value` to convert the result. Because
-`aeson`—like many Haskell parsing, hashing, and encoding libraries—operates on
-`ByteString`, a `Proj ByteString` instance bridges Jsonnet strings to UTF-8
-bytes:
+For `std.parseJson`, we delegate JSON parsing to `aeson` (`Data.Aeson` imported
+qualified as `JSON`). Rather than writing a `FromJSON` instance for our own
+`Value` type, we decode into `JSON.Value` and define `Inj JSON.Value` to convert
+the result. Because `aeson`---like many Haskell parsing, hashing, and encoding
+libraries---operates on `ByteString`, a `Proj ByteString` instance bridges
+Jsonnet strings to UTF-8 bytes:
 
 ```haskell
 instance Proj ByteString where
@@ -292,7 +300,7 @@ instance Proj ByteString where
 ```
 
 With that in place, `std.parseJson` maps straight to
-`Aeson.throwDecodeStrict @Aeson.Value @EvalM`
+`JSON.throwDecodeStrict @JSON.Value @EvalM`
 (`throwDecodeStrict :: (FromJSON a, MonadThrow m) => ByteString -> m a`),
 routing `AesonException` failures directly through `EvalM`'s error handling via
 `MonadThrow`.
@@ -316,8 +324,8 @@ instance (Inj a, Proj b) => Proj (a -> EvalM b) where
 
 Constraints flip---`(Inj a, Proj b)` instead of `(Proj a, Inj b)`---and forcing
 `v` up front rejects non-functions immediately, even when `sz` is `0`. Here
-`whnfClos` applies an AST closure (`Pos` is for positional argument, explained
-later).
+`whnfClos` applies an AST closure (`Pos` wraps a positional argument, explained
+next).
 
 With that, `Vector`'s `generateM :: Monad m => Int -> (Int -> m a) -> m (Vector
 a)` gives us `std.makeArray` directly as `V.generateM @EvalM @Value`.
@@ -342,7 +350,8 @@ std = Object.fromList
     ]
 ```
 
-However, there is a problem: this approach assumes only positional arguments.
+However, curried `VFun`s only solve the first half of our mismatch: every call
+still has to pass all arguments positionally.
 
 ## A unified closure constructor
 
@@ -409,9 +418,9 @@ forces any `Value`s, while abstracting over `Traversable f` preserves the
 parameter structure (keeping `zip` safe) and lets us reuse `alignArgs` beyond
 plain lists shortly.
 
-Native functions, by contrast, have no notion of parameter names or defaults.
-Because `VFun` wraps a unary `Value -> EvalM Value`, `whnfFun` can only apply
-`Pos` arguments one at a time across nested `VFun`s and reject `Named` ones:
+`whnfFun`, by contrast, only sees a unary `Value -> EvalM Value`, so it can only
+feed `Pos` arguments one at a time across nested `VFun`s and reject `Named`
+ones:
 
 ```haskell
 whnfFun :: (Value -> EvalM Value) -> [Arg Value] -> EvalM Value
@@ -453,17 +462,11 @@ evaluator.
 
 ## Typed signatures with a GADT
 
-`Inj (a -> b)` is guided purely by a function's Haskell type:
-
-```haskell
-padLeft :: Text -> Int -> Char -> Text
-```
-
-Types tell GHC how to project each argument and inject the result, but parameter
-names (`"str"`, `"len"`, `"ch"`) and defaults (`' '`) live at the value
-level---two functions of type `Int -> Int -> Int` can have completely different
-names and defaults. To pass native functions through `alignArgs`, we need an
-explicit value-level signature.
+`Inj (a -> b)` was guided purely by `padLeft`'s Haskell type,
+`Text -> Int -> Char -> Text`. Types tell GHC how to project each argument and
+inject the result, but two functions of type `Int -> Int -> Int` can have
+completely different parameter names and defaults. To pass native functions
+through `alignArgs`, we need an explicit value-level signature.
 
 Unlike `whnfClos`, where every default is a `Core` expression, a plain list
 `[(Name, Maybe a)]` won't work: parameter types are heterogeneous (`Text`,
@@ -545,6 +548,10 @@ deriving instance Traversable (Sig f)
 data Fn f = f :# Sig f Name
 ```
 
+As a bonus, having `Sig` be `Foldable` (required for `Traversable`) gives us
+`length sig` for free---useful for supporting Jsonnet's `std.length` on native
+functions (`VFun` also stores its arity, omitted in the post for brevity).
+
 Specialized to `Sig f`, `alignArgs` now has type:
 
 ```haskell
@@ -611,22 +618,26 @@ Param "n" (Just 0)                      :: Sig (Int -> r) r Name
 Param "s" Nothing :> Param "n" (Just 0) :: Sig (Text -> Int -> r) r Name
 ```
 
-The extra `r` parameter is always inferred, since callers construct `Fn` values
-via `(:#)` rather than writing `Sig` types by hand. Exposing `r` on `Fn f r`
-moves `Inj r` onto the `Inj` instance:
+Pairing `f` with `Sig f r Name` pins down `r`, so `r` is always inferred.
+Turning `Fn f` into a GADT lets `(:#)` capture the `Inj r` constraint that `Ret`
+previously carried, keeping `r` hidden and leaving `Inj (Fn f)` unchanged:
 
 ```haskell
 infix 1 :#
 
-data Fn f r = f :# Sig f r Name
+data Fn f where
+    (:#) :: Inj r => f -> Sig f r Name -> Fn f
 
-instance Inj r => Inj (Fn f r) where
+instance Inj (Fn f) where
     inj (f :# sig) = VFun (alignArgs sig >=> flip go f >=> pure . inj)
       where
-        go :: Sig g s (Maybe Value) -> g -> EvalM s
+        go :: Sig g s (Maybe Value) -> (g -> EvalM s)
         go (Param mVal mDef) = \g -> fmap g (resolveArg mVal mDef)
         go (s1 :> s2)        = go s1 >=> go s2
 ```
+
+Each `Param` evaluates to a `g -> EvalM s` step, so `go` maps signature
+composition `(:>)` straight onto Kleisli composition `(>=>)`.
 
 With `(:#)` and `(:>)` in place, two small helpers, `(?=)` for optional defaults
 and an `IsString` instance for required parameters, give us a compact DSL for
@@ -656,22 +667,22 @@ Only much faster.
 
 #### Monadic functions, revisited
 
-One last wrinkle: replacing `Inj (a -> b)` with `Inj (Fn f r)` leaves our
+One last wrinkle: replacing `Inj (a -> b)` with `Inj (Fn f)` leaves our
 overlapping `Inj (a -> EvalM b)` instance behind---and thinking about it, we
 never really needed it. We do have a value for suspended computations, `VThunk`,
-which additionally we can use for lifting errors into values:
+which we can also use to lift errors into values:
 
 ```haskell
 instance Inj a => Inj (EvalM a) where
     inj = VThunk . fmap inj
 ```
 
-To avoid returning thunks, we just force the return value in `Inj (Fn f r)`
-(`forceWHNF` is a no-op on values already in WHNF):
+To avoid returning thunks, we just force the return value in `Inj (Fn f)`
+(`Value.forceWHNF` is a no-op on values already in WHNF):
 
 ```haskell {hl_lines=[2]}
-instance Inj r => Inj (Fn f r) where
-    inj (f :# sig) = VFun (alignArgs sig >=> flip go f >=> forceWHNF . inj)
+instance Inj (Fn f) where
+    inj (f :# sig) = VFun (alignArgs sig >=> flip go f >=> Value.forceWHNF . inj)
 ```
 
 Pure and monadic builtins for our native `std` now sit side by side:
@@ -727,9 +738,9 @@ minArray (x : xs) keyF _       = foldM go x xs
 where `Value.compare :: Value -> Value -> EvalM Ordering` is a monadic
 comparator that throws on non-comparable value types.
 
-Because `proj @Value` is just `pure`, a caller-supplied `onEmpty` passes through
-unforced unless `arr` is empty (where `forceWHNF . inj` forces the returned
-value). Both defaults now plug straight into the signature:
+Because `proj @Value` is just `pure`, a caller's `onEmpty` passes through
+unforced unless `arr` is empty (where `Value.forceWHNF . inj` forces the
+returned value). Both defaults now plug straight into the signature:
 
 - **`keyF` defaults to `pure`** in place of Jsonnet's `id` (via `Proj (a ->
   EvalM b)`---again, Jsonnet functions are fallible).
@@ -749,7 +760,7 @@ err = inj @(EvalM Value) . throwM . RuntimeError
 ```
 
 From the caller's perspective, this behaves identically to Jsonnet's
-`std.minArray` across positional, named, and defaulted calls.
+`std.minArray` across positional, named, and default arguments.
 
 ## Should we rewrite all of `std`?
 
@@ -815,15 +826,14 @@ benchFlattenArrays =
   |]
 ```
 
-For the second case, we override `foldl` (handling both arrays and strings, as
-Jsonnet's `std.foldl` does):
+For the second case, we override `foldl` (with a companion two-argument `Proj`
+instance for binary callbacks):
 
 ```haskell
 foldl :: (Value -> Value -> EvalM Value) -> Value -> Value -> EvalM Value
 foldl f xs z = Value.forceWHNF xs >>= \case
     VArr arr -> V.foldM' f z arr
-    VStr s   -> T.foldlM' (\acc c -> f acc (inj c)) z s
-    v        -> Value.throwTypeMismatch "array or string" v
+    v        -> throwTypeMismatch "array" v
 ```
 
 ```haskell
@@ -858,7 +868,7 @@ methods from Jsonnet into Haskell is well worth it.
 
 ## Alternative designs
 
-Before deciding on a GADT encoding, I thought on several other common
+Before settling on a GADT encoding, I considered several other common
 approaches. An `Applicative` parser à la `optparse-applicative` can handle named
 and optional arguments too:
 
@@ -890,4 +900,3 @@ fast, native versions of common `std` methods without compromising on type
 safety or compatibility with upstream `std.jsonnet`. Because standard libraries
 tend to expose very similar APIs, packages like `text` and `vector` often
 provide near drop-in replacements, as we've seen throughout the post.
-
