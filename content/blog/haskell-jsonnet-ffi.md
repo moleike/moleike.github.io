@@ -464,11 +464,11 @@ evaluator.
 
 ## Typed signatures with a GADT
 
-`Inj (a -> b)` was guided purely by `padLeft`'s Haskell type,
-`Text -> Int -> Char -> Text`. Types tell GHC how to project each argument and
-inject the result, but two functions of type `Int -> Int -> Int` can have
-completely different parameter names and defaults. To pass native functions
-through `alignArgs`, we need an explicit value-level signature.
+A `VClos` already carries its parameter names and defaults from the AST, but a
+Haskell function has no such metadata. `Inj (a -> b)` only sees types: two
+functions of type `Int -> Int -> Int` can have completely different parameter
+names and defaults. To support Jsonnet's calling convention, we have to supply
+that signature explicitly.
 
 Unlike `whnfClos`, where every default is a `Core` expression, a plain list
 `[(Name, Maybe a)]` won't work: parameter types are heterogeneous (`Text`,
