@@ -111,7 +111,7 @@ data Value
 ```
 
 `VClos` holds a Jsonnet AST closure, so it can only represent functions written
-in Jsonnet. For native Haskell functions, we use **HOAS**---embedding them
+in Jsonnet. For native Haskell functions, we use HOAS---embedding them
 directly in `Value` as host-language functions rather than syntax. Because
 Jsonnet is _uni-typed_, `a -> b` collapses to `Value -> Value`:
 
